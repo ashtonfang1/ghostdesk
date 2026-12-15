@@ -1,19 +1,43 @@
 #!/bin/zsh
-# GhostDesk Primary-Profile CLI Controller
-# Operates a completely separate macOS background virtual monitor & multi-job Aqua workspace.
+# GhostDesk Primary-Profile CLI Controller (v4 Multi-Monitor Manager)
+# Monitor 0 is the host's original login session (read-only, protected).
+# Virtual monitors 1..N are isolated macOS Aqua sessions gated strictly by live RAM.
 
-GHOSTDESK_VERSION="3.3.0"
-GLOBAL_DIR="/Users/Shared/ghostdesk"
-SESSIONS_DIR="$GLOBAL_DIR/sessions"
+GHOSTDESK_VERSION="4.0.0"
+GLOBAL_DIR="${GHOSTDESK_GLOBAL_DIR:-/Users/Shared/ghostdesk}"
+USERS_ROOT="${GHOSTDESK_USERS_ROOT:-/Users}"
+MONITORS_DIR="$GLOBAL_DIR/monitors"
 VDISPLAY_BIN="$GLOBAL_DIR/bin/vdisplay"
 KEY_PATH="$HOME/.ssh/ghostdesk_tunnel"
 
-sanitize_session() {
-  local raw="${1:-general}"
-  raw="${raw//[^a-zA-Z0-9_-]/}"
-  [ -z "$raw" ] && raw="general"
-  echo "$raw"
+LOGIN_USER="${GHOSTDESK_LOGIN_USER:-$(id -un)}"
+PRIV_SUDO=1
+[ "$USERS_ROOT" != "/Users" ] && PRIV_SUDO=0
+priv() {
+  if [ "$(id -u)" -eq 0 ] || [ "$PRIV_SUDO" -eq 0 ]; then
+    "$@"
+    return $?
+  fi
+  if [ ! -t 0 ] && command -v osascript >/dev/null 2>&1; then
+    local _pc="" _pa _pcmd
+    for _pa in "$@"; do
+      _pc+="$(printf '%q' "$_pa") "
+    done
+    _pcmd="${_pc//\\/\\\\}"
+    _pcmd="${_pcmd//\"/\\\"}"
+    osascript -e "do shell script \"$_pcmd\" with administrator privileges" >/dev/null 2>&1
+    return $?
+  fi
+  sudo "$@"
 }
+
+RAM_GUARD="${GHOSTDESK_RAM_GUARD:-$GLOBAL_DIR/bin/ram_guard.py}"
+if [ ! -f "$RAM_GUARD" ]; then
+  _gd_script_dir="${0:A:h}"
+  RAM_GUARD="$_gd_script_dir/../scripts/ram_guard.py"
+  unset _gd_script_dir
+fi
+PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
 
 json_escape() {
   local s="$1"
@@ -25,6 +49,67 @@ json_escape() {
   printf '%s' "$s"
 }
 
+env_quote() {
+  local s="$1"
+  s="${s//\\/\\\\}"
+  s="${s//\"/\\\"}"
+  s="${s//\$/\\\$}"
+  s="${s//\`/\\\`}"
+  printf '"%s"' "$s"
+}
+
+# Safe key=value reader for monitor.env / display.env. Never sources or evaluates file contents.
+env_get() {
+  local file="$1" key="$2" line val
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      "${key}="*)
+        val="${line#*=}"
+        val="${(Q)val}"
+        printf '%s' "$val"
+        return 0
+        ;;
+    esac
+  done < "$file"
+  return 0
+}
+
+sanitize_label() {
+  local raw="${1:-}"
+  raw="${raw//$'\n'/ }"
+  raw="${raw//$'\r'/ }"
+  raw="${raw//$'\t'/ }"
+  raw="${raw//</}"
+  raw="${raw//>/}"
+  raw="${raw//&/}"
+  raw="${raw//\"/}"
+  raw="${raw//\'/}"
+  raw="${raw//\`/}"
+  raw="${raw//\$/}"
+  raw="${raw//\//}"
+  raw="${raw//\\/}"
+  raw="$(printf '%s' "$raw" | tr -d '\000-\037')"
+  raw="$(printf '%s' "$raw" | tr -s ' ')"
+  raw="${raw#"${raw%%[![:space:]]*}"}"
+  raw="${raw%"${raw##*[![:space:]]}"}"
+  [ ${#raw} -gt 48 ] && raw="${raw[1,48]}"
+  raw="${raw% }"
+  printf '%s' "$raw"
+}
+
+load_display_env() {
+  VD_WIDTH="$(env_get "$DISPLAY_ENV" VD_WIDTH)"
+  VD_HEIGHT="$(env_get "$DISPLAY_ENV" VD_HEIGHT)"
+  VD_REFRESH="$(env_get "$DISPLAY_ENV" VD_REFRESH)"
+  VD_HIDPI="$(env_get "$DISPLAY_ENV" VD_HIDPI)"
+  VD_WIDTH="${VD_WIDTH:-1920}"
+  VD_HEIGHT="${VD_HEIGHT:-1080}"
+  VD_REFRESH="${VD_REFRESH:-60}"
+  VD_HIDPI="${VD_HIDPI:-0}"
+}
+
 self_bin() {
   if [ -x "$GLOBAL_DIR/bin/ghostdesk" ]; then
     echo "$GLOBAL_DIR/bin/ghostdesk"
@@ -33,9 +118,17 @@ self_bin() {
   fi
 }
 
-# Global flag: ghostdesk [--session <name>] <command> ...
+require_python() {
+  if [ -z "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
+    echo "Python 3 is required for the GhostDesk RAM guard. Run 'xcode-select --install' and try again." >&2
+    exit 1
+  fi
+}
+
+# Global flags: ghostdesk [-m <ID|name> | --monitor <ID|name>] <command> ...
+# Legacy aliases: --session/-s <name> behave like --monitor <name>.
 # Accepted before or after the command, up to an optional "--" separator.
-SESSION_ARG="${GHOSTDESK_SESSION:-}"
+MONITOR_ARG="${GHOSTDESK_MONITOR:-}"
 _gd_argv=("$@")
 _gd_new=()
 _gd_i=1
@@ -49,19 +142,27 @@ while [ "$_gd_i" -le "$_gd_n" ]; do
       _gd_i=$((_gd_i + 1))
     done
     break
-  elif [ "$_gd_a" = "--session" ] || [ "$_gd_a" = "-s" ]; then
+  elif [ "$_gd_a" = "--monitor" ] || [ "$_gd_a" = "-m" ] || [ "$_gd_a" = "--session" ] || [ "$_gd_a" = "-s" ]; then
     if [ "$_gd_i" -ge "$_gd_n" ] || [ -z "${_gd_argv[$((_gd_i + 1))]}" ]; then
-      echo "Error: $_gd_a requires a session name (for example: ghostdesk --session hackathontools status)." >&2
+      echo "Error: $_gd_a requires a monitor ID or name (for example: ghostdesk -m 1 status)." >&2
       exit 1
     fi
-    SESSION_ARG="${_gd_argv[$((_gd_i + 1))]}"
+    MONITOR_ARG="${_gd_argv[$((_gd_i + 1))]}"
     _gd_i=$((_gd_i + 2))
+  elif [[ "$_gd_a" == --monitor=* ]]; then
+    MONITOR_ARG="${_gd_a#--monitor=}"
+    if [ -z "$MONITOR_ARG" ]; then echo "Error: --monitor requires a monitor ID or name." >&2; exit 1; fi
+    _gd_i=$((_gd_i + 1))
   elif [[ "$_gd_a" == --session=* ]]; then
-    SESSION_ARG="${_gd_a#--session=}"
-    if [ -z "$SESSION_ARG" ]; then
-      echo "Error: --session requires a session name." >&2
-      exit 1
-    fi
+    MONITOR_ARG="${_gd_a#--session=}"
+    if [ -z "$MONITOR_ARG" ]; then echo "Error: --session requires a session name." >&2; exit 1; fi
+    _gd_i=$((_gd_i + 1))
+  elif [[ "$_gd_a" == -m=* ]]; then
+    MONITOR_ARG="${_gd_a#-m=}"
+    if [ -z "$MONITOR_ARG" ]; then echo "Error: -m requires a monitor ID or name." >&2; exit 1; fi
+    _gd_i=$((_gd_i + 1))
+  elif [[ "$_gd_a" == -m<-> ]]; then
+    MONITOR_ARG="${_gd_a#-m}"
     _gd_i=$((_gd_i + 1))
   else
     _gd_new+=("$_gd_a")
@@ -74,100 +175,242 @@ else
   set --
 fi
 unset _gd_argv _gd_new _gd_i _gd_n _gd_a
-if [ -z "$SESSION_ARG" ] && [ -f "$GLOBAL_DIR/default_session" ]; then
-  SESSION_ARG="$(tr -d '[:space:]' < "$GLOBAL_DIR/default_session" 2>/dev/null)"
-fi
-if [ -z "$SESSION_ARG" ]; then
-  SESSION_ARG="general"
-fi
-SESSION_NAME="$(sanitize_session "$SESSION_ARG")"
 
-# Multi-session layout first, then legacy single-session root install.
-if [ -f "$SESSIONS_DIR/$SESSION_NAME/session.env" ]; then
-  SESSION_MODE="multi"
-  CTL_DIR="$SESSIONS_DIR/$SESSION_NAME"
-elif [ "$SESSION_NAME" = "general" ] && [ -f "$GLOBAL_DIR/config.env" ] && [ ! -d "$SESSIONS_DIR" ]; then
-  SESSION_MODE="legacy"
-  CTL_DIR="$GLOBAL_DIR"
-else
-  SESSION_MODE="missing"
-  CTL_DIR="$SESSIONS_DIR/$SESSION_NAME"
-fi
+MONITOR_SPEC="$MONITOR_ARG"
+MONITOR_ID=""
+MONITOR_KEY=""
+MONITOR_MODE="unset"
+CTL_DIR=""
+MONITOR_NAME=""
+MONITOR_LABEL=""
+BG_USER=""
+MONITOR_PROFILE="standard"
+TUNNEL_PORT=""
+CREATED_AT=""
+JOBS_DIR=""
+WORKSPACE_DIR=""
+CMD_QUEUE_DIR=""
+CONFIG_FILE=""
+WORKER_ENV=""
+DISPLAY_ENV=""
+DISPLAY_STATE=""
+EXEC_OUT=""
+EXEC_DONE=""
+PEEK_FILE=""
+PEEK_DONE=""
+REC_FILE=""
+REC_DONE=""
+CLIP_FILE=""
+CLIP_DONE=""
+CAFF_PID_FILE=""
+RUNNER_PID_FILE=""
+LOGIN_PW_FILE=""
 
-JOBS_DIR="$CTL_DIR/jobs"
-WORKSPACE_DIR="$CTL_DIR/workspace"
-CMD_QUEUE_DIR="$CTL_DIR/queue"
-CONFIG_FILE="$CTL_DIR/session.env"
-WORKER_ENV="$CTL_DIR/worker.env"
-
-DISPLAY_ENV="$CTL_DIR/display.env"
-DISPLAY_STATE="$CTL_DIR/display_state"
-
-EXEC_OUT="$CTL_DIR/exec.out"
-EXEC_DONE="$CTL_DIR/exec.done"
-PEEK_FILE="$CTL_DIR/peek.png"
-PEEK_DONE="$CTL_DIR/peek.done"
-REC_FILE="$CTL_DIR/record.mov"
-REC_DONE="$CTL_DIR/record.done"
-CLIP_FILE="$CTL_DIR/clipboard.txt"
-CLIP_DONE="$CTL_DIR/clipboard.done"
-
-BG_USER="ghostdesk"
-SESSION_LABEL="General"
-SESSION_NUMBER="1"
-TUNNEL_PORT="5901"
-
-if [ "$SESSION_MODE" = "multi" ]; then
-  source "$CONFIG_FILE"
-  BG_USER="${SESSION_USER:-${BG_USER:-ghostdesk}}"
-  SESSION_LABEL="${SESSION_LABEL:-$SESSION_NAME}"
-  SESSION_NUMBER="${SESSION_NUMBER:-1}"
-  TUNNEL_PORT="${SESSION_TUNNEL_PORT:-$((5900 + SESSION_NUMBER))}"
+set_monitor_paths() {
+  JOBS_DIR="$CTL_DIR/jobs"
+  WORKSPACE_DIR="$CTL_DIR/workspace"
+  CMD_QUEUE_DIR="$CTL_DIR/queue"
+  CONFIG_FILE="$CTL_DIR/monitor.env"
+  WORKER_ENV="$CTL_DIR/worker.env"
+  DISPLAY_ENV="$CTL_DIR/display.env"
+  DISPLAY_STATE="$CTL_DIR/display_state"
+  EXEC_OUT="$CTL_DIR/exec.out"
+  EXEC_DONE="$CTL_DIR/exec.done"
+  PEEK_FILE="$CTL_DIR/peek.png"
+  PEEK_DONE="$CTL_DIR/peek.done"
+  REC_FILE="$CTL_DIR/record.mov"
+  REC_DONE="$CTL_DIR/record.done"
+  CLIP_FILE="$CTL_DIR/clipboard.txt"
+  CLIP_DONE="$CTL_DIR/clipboard.done"
   CAFF_PID_FILE="$CTL_DIR/caffeinate.pid"
-elif [ "$SESSION_MODE" = "legacy" ]; then
-  source "$GLOBAL_DIR/config.env" 2>/dev/null || true
-  BG_USER="${BG_USER:-ghostdesk}"
-  CAFF_PID_FILE="$HOME/.ghostdesk_caffeinate.pid"
-else
-  CAFF_PID_FILE="$CTL_DIR/caffeinate.pid"
-fi
+  RUNNER_PID_FILE="$CTL_DIR/runner.pid"
+  LOGIN_PW_FILE="$CTL_DIR/login_password"
+}
 
-require_session() {
-  if [ "$SESSION_MODE" = "missing" ]; then
-    echo "Unknown session '$SESSION_NAME'. Run 'ghostdesk sessions' to list sessions."
-    exit 1
+set_monitor_context() {
+  local rid="$1"
+  MONITOR_ID="$rid"
+  MONITOR_KEY="m$rid"
+  CTL_DIR="$MONITORS_DIR/$MONITOR_KEY"
+  set_monitor_paths
+  if [ "$rid" = "0" ]; then
+    MONITOR_MODE="host"
+  elif [ -f "$CONFIG_FILE" ]; then
+    MONITOR_MODE="ok"
+  else
+    MONITOR_MODE="missing"
   fi
 }
 
-list_sessions() {
-  local default_name=""
-  [ -f "$GLOBAL_DIR/default_session" ] && default_name="$(tr -d '[:space:]' < "$GLOBAL_DIR/default_session" 2>/dev/null)"
-  echo "== GhostDesk Sessions =="
-  local found=0 sf
-  for sf in "$SESSIONS_DIR"/*/session.env(N); do
-    found=1
-    local sname="${sf:h:t}" slabel="" suser="" snum="" sport="" out=""
-    out="$(source "$sf" 2>/dev/null; printf '%s|%s|%s|%s|%s' "${SESSION_LABEL:-}" "${SESSION_USER:-}" "${SESSION_NUMBER:-}" "${SESSION_TUNNEL_PORT:-}" "${SESSION_NAME:-}")"
-    IFS='|' read -r slabel suser snum sport sname <<< "$out"
-    [ -z "$sname" ] && sname="${sf:h:t}"
-    [ -z "$slabel" ] && slabel="$sname"
-    [ -z "$suser" ] && suser="ghostdesk"
-    [ -z "$snum" ] && snum="?"
-    [ -z "$sport" ] && sport="$((5900 + snum))"
-    local online_state="OFFLINE" defmark=""
-    if id "$suser" >/dev/null 2>&1 && pgrep -u "$suser" -f "runner.sh $sname" >/dev/null 2>&1; then
-      online_state="ONLINE"
+monitor_exists() {
+  local id="$1"
+  [[ "$id" == <-> ]] || return 1
+  [ "$id" -ge 1 ] && [ -f "$MONITORS_DIR/m$id/monitor.env" ]
+}
+
+resolve_monitor_spec() {
+  local spec="${1:-}"
+  [ -z "$spec" ] && return 1
+  if [[ "$spec" == <-> ]]; then
+    echo "$((10#$spec))"
+    return 0
+  fi
+  if [[ "$spec" == m<-> ]]; then
+    echo "$((10#${spec#m}))"
+    return 0
+  fi
+  local lower="${(L)spec}" sf mid out lname llabel luser
+  for sf in "$MONITORS_DIR"/m*/monitor.env(N); do
+    lname="$(env_get "$sf" NAME)"
+    llabel="$(env_get "$sf" LABEL)"
+    luser="$(env_get "$sf" BG_USER)"
+    lname="${(L)${lname:-}}"
+    llabel="${(L)${llabel:-}}"
+    luser="${(L)${luser:-}}"
+    mid="${${sf:h:t}#m}"
+    if [ "$lower" = "$lname" ] || [ "$lower" = "$llabel" ] || [ "$lower" = "$luser" ]; then
+      echo "$((10#$mid))"
+      return 0
     fi
-    [ "$sname" = "$default_name" ] && defmark="  <- default"
-    printf "  %s. %-16s %-16s user=%-12s port=%-5s %s%s\n" "$snum" "$sname" "$slabel" "$suser" "$sport" "$online_state" "$defmark"
   done
-  if [ "$found" -eq 0 ]; then
-    if [ -f "$GLOBAL_DIR/config.env" ]; then
-      echo "  1. legacy           Legacy layout    port=5901  (re-run ./install.sh to upgrade)"
-    else
-      echo "  (No sessions configured. Re-run ./install.sh.)"
+  if [ "$lower" = "host" ] || [ "$lower" = "monitor 0" ] || [ "$lower" = "original session" ]; then
+    echo "0"
+    return 0
+  fi
+  return 1
+}
+
+resolve_default_monitor() {
+  local raw="" rid="" sf mid best=""
+  if [ -f "$GLOBAL_DIR/default_monitor" ]; then
+    raw="$(head -n 1 "$GLOBAL_DIR/default_monitor" 2>/dev/null | tr -d '[:space:]')"
+  fi
+  if [ -n "$raw" ]; then
+    rid="$(resolve_monitor_spec "$raw" 2>/dev/null || true)"
+    if [ -n "$rid" ] && [ "$rid" != "0" ] && monitor_exists "$rid"; then
+      echo "$rid"
+      return 0
     fi
   fi
+  for sf in "$MONITORS_DIR"/m*/monitor.env(N); do
+    mid="${${sf:h:t}#m}"
+    if [ -z "$best" ] || [ "$((10#$mid))" -lt "$((10#$best))" ]; then
+      best="$mid"
+    fi
+  done
+  if [ -n "$best" ]; then
+    echo "$((10#$best))"
+  else
+    echo "1"
+  fi
+}
+
+init_monitor_context() {
+  local spec="$MONITOR_SPEC" rid=""
+  if [ -z "$spec" ]; then
+    rid="$(resolve_default_monitor)"
+  else
+    rid="$(resolve_monitor_spec "$spec" 2>/dev/null || true)"
+    if [ -z "$rid" ]; then
+      echo "Unknown monitor '$spec'. Run 'ghostdesk monitors' to see monitor IDs and names." >&2
+      exit 1
+    fi
+  fi
+  set_monitor_context "$rid"
+}
+
+next_monitor_id() {
+  local highest=0 sf mid
+  for sf in "$MONITORS_DIR"/m*/monitor.env(N); do
+    mid="${${sf:h:t}#m}"
+    if [[ "$mid" == <-> ]] && [ "$((10#$mid))" -gt "$highest" ]; then
+      highest=$((10#$mid))
+    fi
+  done
+  echo $((highest + 1))
+}
+
+list_monitor_ids() {
+  local sf mid
+  for sf in "$MONITORS_DIR"/m*/monitor.env(N); do
+    mid="${${sf:h:t}#m}"
+    [[ "$mid" == <-> ]] && echo "$((10#$mid))"
+  done | sort -n
+}
+
+parse_resolution() {
+  local spec="${1:-}"
+  case "$spec" in
+    1080p|fhd) NEW_W=1920; NEW_H=1080 ;;
+    1440p|qhd|2k) NEW_W=2560; NEW_H=1440 ;;
+    4k|uhd) NEW_W=3840; NEW_H=2160 ;;
+    ultrawide|uw) NEW_W=3440; NEW_H=1440 ;;
+    *)
+      if [[ "$spec" == <->x<-> ]]; then
+        NEW_W="${spec%%x*}"
+        NEW_H="${spec#*x}"
+      else
+        return 1
+      fi
+      ;;
+  esac
+  NEW_W=$((10#$NEW_W))
+  NEW_H=$((10#$NEW_H))
+  if [ "$NEW_W" -lt 640 ] || [ "$NEW_H" -lt 480 ] || [ "$NEW_W" -gt 7680 ] || [ "$NEW_H" -gt 4320 ]; then
+    return 1
+  fi
+  return 0
+}
+
+print_monitor0_protection() {
+  echo "Monitor 0 is your Mac's primary host session ('[0] Original Session — Host Console')."
+  echo "It is read-only and protected: GhostDesk never stops, hides, resizes, boots, removes or renames it."
+  echo "Target a virtual monitor with -m <ID> instead (for example: ghostdesk -m 1 status)."
+}
+
+require_monitor() {
+  case "$MONITOR_MODE" in
+    ok|host) return 0 ;;
+    missing)
+      if [ -z "$MONITOR_SPEC" ]; then
+        echo "No virtual monitor $MONITOR_ID exists yet. Create one: ghostdesk monitor create --name \"<label>\""
+      else
+        echo "Unknown monitor '$MONITOR_SPEC' (Monitor $MONITOR_ID does not exist). Run 'ghostdesk monitors' to list monitors and names."
+      fi
+      exit 1
+      ;;
+    *)
+      echo "No monitor selected. Run 'ghostdesk monitors'."
+      exit 1
+      ;;
+  esac
+}
+
+load_monitor() {
+  require_monitor
+  if [ "$MONITOR_MODE" = "host" ]; then
+    print_monitor0_protection
+    exit 1
+  fi
+  MONITOR_NAME="Monitor $MONITOR_ID"
+  MONITOR_LABEL=""
+  BG_USER="ghostdesk$MONITOR_ID"
+  TUNNEL_PORT=$((5900 + MONITOR_ID))
+  MONITOR_PROFILE="standard"
+  CREATED_AT=""
+  local _v
+  _v="$(env_get "$CONFIG_FILE" NAME)"; [ -n "$_v" ] && MONITOR_NAME="$_v"
+  _v="$(env_get "$CONFIG_FILE" LABEL)"; [ -n "$_v" ] && MONITOR_LABEL="$_v"
+  _v="$(env_get "$CONFIG_FILE" BG_USER)"; [ -n "$_v" ] && BG_USER="$_v"
+  _v="$(env_get "$CONFIG_FILE" PROFILE)"; [ -n "$_v" ] && MONITOR_PROFILE="$_v"
+  _v="$(env_get "$CONFIG_FILE" TUNNEL_PORT)"; [ -n "$_v" ] && TUNNEL_PORT="$_v"
+  _v="$(env_get "$CONFIG_FILE" CREATED_AT)"; [ -n "$_v" ] && CREATED_AT="$_v"
+  unset _v
+  BG_USER="${BG_USER:-ghostdesk$MONITOR_ID}"
+  MONITOR_NAME="${MONITOR_NAME:-${MONITOR_LABEL:-Monitor $MONITOR_ID}}"
+  MONITOR_LABEL="${MONITOR_LABEL:-$MONITOR_NAME}"
+  MONITOR_PROFILE="${MONITOR_PROFILE:-standard}"
+  TUNNEL_PORT="${TUNNEL_PORT:-$((5900 + MONITOR_ID))}"
 }
 
 sanitize_job() {
@@ -183,15 +426,55 @@ job_state_file() { echo "$JOBS_DIR/$(sanitize_job "$1").state"; }
 job_log_file()   { echo "$JOBS_DIR/$(sanitize_job "$1").log"; }
 
 runner_alive() {
-  local pattern="runner.sh ${SESSION_NAME}"
-  if [ "$SESSION_MODE" = "legacy" ]; then
-    pattern="/Users/Shared/ghostdesk/runner.sh"
+  if [ -f "$RUNNER_PID_FILE" ]; then
+    local rpid
+    rpid="$(cat "$RUNNER_PID_FILE" 2>/dev/null)"
+    if [ -n "$rpid" ] && kill -0 "$rpid" 2>/dev/null; then
+      return 0
+    fi
   fi
+  local pat="runner.sh m${MONITOR_ID}( |$)"
   if id "$BG_USER" >/dev/null 2>&1; then
-    pgrep -u "$BG_USER" -f "$pattern" >/dev/null 2>&1
+    pgrep -u "$BG_USER" -f "$pat" >/dev/null 2>&1
   else
-    pgrep -f "$pattern" >/dev/null 2>&1
+    pgrep -f "$pat" >/dev/null 2>&1
   fi
+}
+
+aqua_session_present() {
+  id "$BG_USER" >/dev/null 2>&1 || return 1
+  # macOS WindowServer runs as _windowserver; a per-user Dock/Finder process is the reliable Aqua session signal.
+  pgrep -u "$BG_USER" -x Dock >/dev/null 2>&1 && return 0
+  pgrep -u "$BG_USER" -x Finder >/dev/null 2>&1 && return 0
+  return 1
+}
+
+print_session_limit_diagnostic() {
+  local waited="${1:-24}"
+  echo ""
+  echo "ERROR: The Aqua GUI session for '$BG_USER' did not come up within ${waited}s."
+  echo "  - If you have not signed in yet, enter the password from 'ghostdesk monitor password $MONITOR_ID'"
+  echo "    in the Screen Sharing window."
+  echo "  - If sign-in succeeds but this monitor stays offline, macOS may have reached its concurrent"
+  echo "    GUI login session limit (each GhostDesk monitor is a separate Aqua login)."
+  echo "    Stop an idle monitor with 'ghostdesk -m <ID> shutdown', or restart the Mac, then retry:"
+  echo "    ghostdesk -m $MONITOR_ID boot"
+}
+
+wait_for_runner_or_diagnose() {
+  local tries="${1:-60}" i
+  for (( i = 1; i <= tries; i++ )); do
+    runner_alive && return 0
+    sleep 0.4
+  done
+  runner_alive && return 0
+  if aqua_session_present; then
+    echo "Aqua session for '$BG_USER' is starting, but the GhostDesk runner has not reported in yet."
+    echo "Check 'ghostdesk -m $MONITOR_ID status' in a moment."
+    return 0
+  fi
+  print_session_limit_diagnostic $(( tries * 4 / 10 ))
+  return 1
 }
 
 caffeinate_alive() {
@@ -301,184 +584,933 @@ warn_if_private_home() {
   fi
 }
 
-print_help() {
-  cat << 'EOF_HELP'
-GhostDesk — Separate Virtual Monitors & Isolated Sessions for macOS
+ensure_monitors_dir() {
+  if [ ! -d "$MONITORS_DIR" ]; then
+    mkdir -p "$MONITORS_DIR" 2>/dev/null || {
+      priv mkdir -p "$MONITORS_DIR"
+      priv chown "$LOGIN_USER:staff" "$MONITORS_DIR" 2>/dev/null || true
+    }
+    chmod 711 "$MONITORS_DIR" 2>/dev/null || true
+  fi
+}
+
+port_in_use() {
+  local port="$1"
+  if command -v lsof >/dev/null 2>&1 && lsof -iTCP:${port} -sTCP:LISTEN >/dev/null 2>&1; then
+    return 0
+  fi
+  if command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 "$port" >/dev/null 2>&1; then
+    return 0
+  fi
+  return 1
+}
+
+port_in_monitor_envs() {
+  local p="$1" sf out
+  for sf in "$MONITORS_DIR"/m*/monitor.env(N); do
+    out="$(env_get "$sf" TUNNEL_PORT)"
+    [ "$out" = "$p" ] && return 0
+  done
+  return 1
+}
+
+find_free_tunnel_port() {
+  local id="$1" port=$((5900 + $1)) tries=0
+  while [ "$tries" -lt 1000 ]; do
+    if ! port_in_monitor_envs "$port" && ! port_in_use "$port"; then
+      echo "$port"
+      return 0
+    fi
+    port=$((port + 1))
+    tries=$((tries + 1))
+  done
+  return 1
+}
+
+generate_password() {
+  local chars="ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+  local out="" i
+  for (( i = 1; i <= 20; i++ )); do
+    out+="${chars[$(( (RANDOM % ${#chars}) + 1 ))]}"
+  done
+  if [[ "$out" != *[A-Z]* || "$out" != *[a-z]* || "$out" != *[0-9]* ]]; then
+    out="Gd9${out[1,17]}"
+  fi
+  echo "$out"
+}
+
+grant_access_groups() {
+  local user="$1"
+  local dsedit="" g
+  dsedit="$(command -v dseditgroup 2>/dev/null || true)"
+  [ -z "$dsedit" ] && [ -x /usr/sbin/dseditgroup ] && dsedit=/usr/sbin/dseditgroup
+  [ -z "$dsedit" ] && return 0
+  for g in com.apple.access_ssh com.apple.access_screensharing; do
+    if "$dsedit" -o read "$g" >/dev/null 2>&1 || priv "$dsedit" -o read "$g" >/dev/null 2>&1; then
+      priv "$dsedit" -o edit -a "$user" -t user "$g" >/dev/null 2>&1 || true
+    fi
+  done
+  return 0
+}
+
+# Grant the monitor user write access only to its workspace, jobs, queue and runtime state.
+# monitor.env, display.env and login_password stay host-owned and are never writable by the monitor user.
+grant_monitor_acl() {
+  local dir="$1" user="$2"
+  local d f
+  local writable_dirs=(workspace jobs queue)
+  local writable_files=(worker.env display_state state runner.log)
+  chmod 1700 "$dir" 2>/dev/null || true
+  chmod 644 "$dir/monitor.env" "$dir/display.env" 2>/dev/null || true
+  chmod 600 "$dir/login_password" 2>/dev/null || true
+  for d in "${writable_dirs[@]}"; do
+    mkdir -p "$dir/$d" 2>/dev/null || true
+  done
+  for f in "${writable_files[@]}"; do
+    [ -e "$dir/$f" ] || touch "$dir/$f" 2>/dev/null || true
+  done
+  if [ "$(uname -s)" = "Darwin" ] && id "$user" >/dev/null 2>&1; then
+    local full="read,write,execute,delete,append,readattr,writeattr,readextattr,writeextattr,list,search,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit"
+    local dirrights="read,execute,list,search,readattr,readextattr,add_file,add_subdirectory,delete_child"
+    local filerights="read,write,execute,delete,append,readattr,writeattr,readextattr,writeextattr,list,search"
+    local ok=1
+    # Clear old inherited ACLs (sticky root dir protects host-owned metadata from deletion/rename).
+    chmod -R -N "$dir" 2>/dev/null || sudo chmod -R -N "$dir" >/dev/null 2>&1 || true
+    chmod 1700 "$dir" 2>/dev/null || true
+    chmod +a "$user allow $dirrights" "$dir" 2>/dev/null || sudo chmod +a "$user allow $dirrights" "$dir" >/dev/null 2>&1 || ok=0
+    for f in monitor.env display.env; do
+      [ -e "$dir/$f" ] || continue
+      chmod +a "$user allow read,readattr,readextattr" "$dir/$f" 2>/dev/null || sudo chmod +a "$user allow read,readattr,readextattr" "$dir/$f" >/dev/null 2>&1 || ok=0
+    done
+    for d in "${writable_dirs[@]}"; do
+      chmod +a "$user allow $full" "$dir/$d" 2>/dev/null || sudo chmod +a "$user allow $full" "$dir/$d" >/dev/null 2>&1 || ok=0
+    done
+    for f in "${writable_files[@]}"; do
+      [ -e "$dir/$f" ] || continue
+      chmod +a "$user allow $filerights" "$dir/$f" 2>/dev/null || sudo chmod +a "$user allow $filerights" "$dir/$f" >/dev/null 2>&1 || ok=0
+    done
+    [ "$ok" -eq 1 ] && return 0
+  fi
+  # Non-macOS fallback: readable metadata, writable workspace/state only (never metadata or password).
+  chmod 755 "$dir" 2>/dev/null || true
+  chmod 644 "$dir/monitor.env" "$dir/display.env" 2>/dev/null || true
+  chmod 600 "$dir/login_password" 2>/dev/null || true
+  for d in "${writable_dirs[@]}"; do
+    chmod 777 "$dir/$d" 2>/dev/null || true
+  done
+  for f in "${writable_files[@]}"; do
+    chmod 666 "$dir/$f" 2>/dev/null || true
+  done
+  return 0
+}
+
+write_launchagent() {
+  local mid="$1" bguser="$2" mdir="$3"
+  local uhome="$USERS_ROOT/$bguser"
+  local plist_dir="$uhome/Library/LaunchAgents"
+  local plist="$plist_dir/com.ghostdesk.runner.plist"
+  local plist_tmp="$mdir/.runner.plist.$$"
+  cat > "$plist_tmp" << EOF_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ghostdesk.runner</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/zsh</string>
+    <string>$GLOBAL_DIR/runner.sh</string>
+    <string>m$mid</string>
+  </array>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>$mdir/runner.log</string>
+  <key>StandardErrorPath</key>
+  <string>$mdir/runner.log</string>
+</dict>
+</plist>
+EOF_PLIST
+  priv mkdir -p "$plist_dir" 2>/dev/null || { rm -f "$plist_tmp"; return 1; }
+  if id "$bguser" >/dev/null 2>&1; then
+    priv chown "$bguser":staff "$uhome/Library" "$plist_dir" 2>/dev/null || true
+  fi
+  if ! priv cp -f "$plist_tmp" "$plist" >/dev/null 2>&1; then
+    rm -f "$plist_tmp"
+    return 1
+  fi
+  rm -f "$plist_tmp"
+  priv chmod 644 "$plist" 2>/dev/null || true
+  if id "$bguser" >/dev/null 2>&1; then
+    priv chown "$bguser":staff "$plist" 2>/dev/null || true
+    local uid_num="$(id -u "$bguser")"
+    local lc=""
+    lc="$(command -v launchctl 2>/dev/null || true)"
+    [ -z "$lc" ] && [ -x /bin/launchctl ] && lc=/bin/launchctl
+    if [ -n "$lc" ] && priv "$lc" print "gui/$uid_num" >/dev/null 2>&1; then
+      priv "$lc" bootout "gui/$uid_num/com.ghostdesk.runner" >/dev/null 2>&1 || true
+      priv "$lc" bootout "gui/$uid_num" "$plist" >/dev/null 2>&1 || true
+      priv "$lc" bootstrap "gui/$uid_num" "$plist" >/dev/null 2>&1 || true
+    fi
+  fi
+  return 0
+}
+
+list_monitors() {
+  local mode=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) mode="--json"; shift ;;
+      *) echo "Usage: ghostdesk monitors [--json]" >&2; exit 1 ;;
+    esac
+  done
+  require_python
+  if [ -n "$mode" ]; then
+    "$PYTHON_BIN" "$RAM_GUARD" status --json --global-dir "$GLOBAL_DIR"
+  else
+    "$PYTHON_BIN" "$RAM_GUARD" status --global-dir "$GLOBAL_DIR"
+  fi
+}
+
+write_default_monitor() {
+  local rid="$1" dm="$GLOBAL_DIR/default_monitor" tmp="$MONITORS_DIR/.default_monitor.$$"
+  mkdir -p "$MONITORS_DIR" 2>/dev/null || true
+  if printf '%s\n' "$rid" > "$tmp" 2>/dev/null; then
+    chmod 666 "$tmp" 2>/dev/null || true
+    if mv -f "$tmp" "$dm" 2>/dev/null; then
+      return 0
+    fi
+    priv cp -f "$tmp" "$dm" >/dev/null 2>&1 || true
+    priv chmod 666 "$dm" >/dev/null 2>&1 || true
+    rm -f "$tmp" 2>/dev/null || true
+    return 0
+  fi
+  echo "$rid" | priv tee "$dm" >/dev/null 2>&1 || true
+}
+
+cmd_use() {
+  local target="${1:-}"
+  if [ -z "$target" ]; then
+    echo "Usage: ghostdesk use <ID|name>"
+    list_monitors
+    exit 1
+  fi
+  local rid=""
+  rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
+  if [ "$rid" = "0" ]; then
+    echo "Monitor 0 is the protected host session; it cannot be the default working monitor. Virtual monitor IDs start at 1."
+    exit 1
+  fi
+  if [ -z "$rid" ] || ! monitor_exists "$rid"; then
+    echo "Unknown monitor '$target'. Run 'ghostdesk monitors' to see monitors and names."
+    exit 1
+  fi
+  local mname=""
+  mname="$(env_get "$MONITORS_DIR/m$rid/monitor.env" NAME)"; [ -z "$mname" ] && mname="Monitor $rid"
+  write_default_monitor "$rid"
+  echo "Default monitor is now Monitor $rid ('$mname'). Commands use it unless you pass -m <ID|name>."
+}
+
+cmd_ui() {
+  UI_PORT="4780"
+  UI_OPEN=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --port|-p)
+        if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2//[0-9]/}" != "" ] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
+          echo "Usage: ghostdesk ui [--port 4780] [--no-open]" >&2
+          exit 1
+        fi
+        UI_PORT="$2"
+        shift 2
+        ;;
+      --no-open)
+        UI_OPEN=0
+        shift
+        ;;
+      *)
+        echo "Usage: ghostdesk ui [--port 4780] [--no-open]" >&2
+        exit 1
+        ;;
+    esac
+  done
+  local ui_server="$GLOBAL_DIR/ui/session_ui_server.py"
+  if [ ! -f "$ui_server" ]; then
+    echo "GhostDesk web UI is not installed. Re-run ./install.sh from the repo."
+    exit 1
+  fi
+  require_python
+  local ui_token_file="$HOME/.ghostdesk_ui_token_${UI_PORT}"
+  if curl -s -m 1 "http://127.0.0.1:${UI_PORT}/api/health" 2>/dev/null | grep -q '"ghostdesk-ui"'; then
+    if [ "$UI_OPEN" -eq 1 ]; then
+      if [ -s "$ui_token_file" ]; then
+        open "http://127.0.0.1:${UI_PORT}/?token=$(tr -d '[:space:]' < "$ui_token_file")" 2>/dev/null || true
+      else
+        echo "GhostDesk UI is running at http://127.0.0.1:${UI_PORT}/, but its access token file is missing. Restart it with 'ghostdesk ui'."
+        exit 1
+      fi
+    fi
+    echo "GhostDesk UI is already running at http://127.0.0.1:${UI_PORT}/"
+    exit 0
+  fi
+  if [ "$UI_OPEN" -eq 1 ]; then
+    echo "Starting GhostDesk web UI at http://127.0.0.1:${UI_PORT}/ (Ctrl+C to stop)..."
+    "$PYTHON_BIN" "$ui_server" --port "$UI_PORT" --open &
+    local ui_pid=$!
+    trap 'kill $ui_pid 2>/dev/null || true' INT TERM
+    wait $ui_pid
+  else
+    exec "$PYTHON_BIN" "$ui_server" --port "$UI_PORT"
+  fi
+}
+
+cmd_boot_all() {
+  local hide=""
+  [ "${1:-}" = "--hide" ] && hide="--hide"
+  local self="$(self_bin)" id
+  local ids=($(list_monitor_ids))
+  if [ ${#ids[@]} -eq 0 ]; then
+    echo "No virtual monitors exist yet. Create one: ghostdesk monitor create --name \"<label>\""
+    return 0
+  fi
+  for id in $ids; do
+    echo "--- Booting Monitor $id ---"
+    "$self" -m "$id" boot $hide || true
+  done
+}
+
+cmd_shutdown_all() {
+  local self="$(self_bin)" id
+  local ids=($(list_monitor_ids))
+  for id in $ids; do
+    "$self" -m "$id" shutdown || true
+  done
+  osascript -e 'quit app "Screen Sharing"' 2>/dev/null || true
+  echo "Stopped every GhostDesk virtual monitor. Monitor 0 (your original desktop) was never touched."
+}
+
+cmd_monitor_plan() {
+  local TARGET_MONITOR="" RES_SPEC="" PROFILE="" HIDPI=""
+  local EXTRA=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --resolution|-r) [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }; RES_SPEC="$2"; shift 2 ;;
+      --resolution=*) RES_SPEC="${1#*=}"; shift ;;
+      --profile) [ $# -ge 2 ] || { echo "Error: --profile requires a value." >&2; exit 1; }; PROFILE="$2"; shift 2 ;;
+      --profile=*) PROFILE="${1#*=}"; shift ;;
+      --hidpi) HIDPI=1; shift ;;
+      --no-hidpi) HIDPI=0; shift ;;
+      --monitor) TARGET_MONITOR="${2:-}"; shift 2 ;;
+      --name) shift 2 ;;
+      --json) EXTRA+=(--json); shift ;;
+      *) echo "Unknown option for 'monitor plan': $1" >&2; exit 1 ;;
+    esac
+  done
+  require_python
+  if [ -z "$TARGET_MONITOR" ] && [ -n "$MONITOR_SPEC" ]; then
+    TARGET_MONITOR="$MONITOR_SPEC"
+  fi
+  if [ -n "$TARGET_MONITOR" ]; then
+    local tid=""
+    tid="$(resolve_monitor_spec "$TARGET_MONITOR" 2>/dev/null || true)"
+    if [ "$tid" = "0" ]; then
+      echo "Monitor 0 is the protected host session; nothing to plan." >&2
+      exit 1
+    fi
+    if [ -z "$tid" ] || ! monitor_exists "$tid"; then
+      echo "Unknown monitor '$TARGET_MONITOR'." >&2
+      exit 1
+    fi
+    local pargs=(plan --global-dir "$GLOBAL_DIR" --monitor "$tid")
+    [ ${#EXTRA[@]} -gt 0 ] && pargs+=("${EXTRA[@]}")
+    "$PYTHON_BIN" "$RAM_GUARD" "${pargs[@]}"
+    exit $?
+  fi
+  RES_SPEC="${RES_SPEC:-1920x1080}"
+  PROFILE="${PROFILE:-standard}"
+  HIDPI="${HIDPI:-0}"
+  if ! parse_resolution "$RES_SPEC"; then
+    echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
+    exit 1
+  fi
+  case "$PROFILE" in light|standard|heavy) ;; *) echo "Invalid profile '$PROFILE'. Use light, standard, or heavy." >&2; exit 1 ;; esac
+  local nid="$(next_monitor_id)"
+  local pargs=(plan --global-dir "$GLOBAL_DIR" --resolution "${NEW_W}x${NEW_H}" --profile "$PROFILE" --next-id "$nid")
+  [ "$HIDPI" = "1" ] && pargs+=(--hidpi)
+  [ ${#EXTRA[@]} -gt 0 ] && pargs+=("${EXTRA[@]}")
+  "$PYTHON_BIN" "$RAM_GUARD" "${pargs[@]}"
+  exit $?
+}
+
+cmd_monitor_create() {
+  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --resolution|-r) [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }; RES_SPEC="$2"; shift 2 ;;
+      --resolution=*) RES_SPEC="${1#*=}"; shift ;;
+      --hidpi) HIDPI=1; shift ;;
+      --no-hidpi) HIDPI=0; shift ;;
+      --profile) [ $# -ge 2 ] || { echo "Error: --profile requires a value." >&2; exit 1; }; PROFILE="$2"; shift 2 ;;
+      --profile=*) PROFILE="${1#*=}"; shift ;;
+      --name) NAME_VAL="${2:-}"; shift 2 ;;
+      --name=*) NAME_VAL="${1#*=}"; shift ;;
+      *) echo "Unknown option for 'monitor create': $1" >&2; exit 1 ;;
+    esac
+  done
+  if ! parse_resolution "$RES_SPEC"; then
+    echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT (640x480 to 7680x4320)." >&2
+    exit 1
+  fi
+  case "$PROFILE" in light|standard|heavy) ;; *) echo "Invalid profile '$PROFILE'. Use light, standard, or heavy." >&2; exit 1 ;; esac
+  local W="$NEW_W" H="$NEW_H"
+  NAME_VAL="$(sanitize_label "$NAME_VAL")"
+  local NEXT_ID="$(next_monitor_id)"
+  [ -z "$NAME_VAL" ] && NAME_VAL="Monitor $NEXT_ID"
+
+  require_python
+  local plan_args=(plan --global-dir "$GLOBAL_DIR" --resolution "${W}x${H}" --profile "$PROFILE" --next-id "$NEXT_ID")
+  [ "$HIDPI" -eq 1 ] && plan_args+=(--hidpi)
+  "$PYTHON_BIN" "$RAM_GUARD" "${plan_args[@]}"
+  if [ $? -ne 0 ]; then
+    echo ""
+    echo "Monitor $NEXT_ID ('$NAME_VAL') was NOT created: the RAM gate refused it. No files or accounts were changed."
+    exit 1
+  fi
+
+  ensure_monitors_dir
+  local PORT=""
+  PORT="$(find_free_tunnel_port "$NEXT_ID")"
+  if [ -z "$PORT" ]; then
+    echo "Error: could not find a free loopback tunnel port." >&2
+    exit 1
+  fi
+  local NEW_USER="ghostdesk$NEXT_ID"
+  local NEW_DIR="$MONITORS_DIR/m$NEXT_ID"
+  if ! mkdir -p "$NEW_DIR" "$NEW_DIR/jobs" "$NEW_DIR/queue" "$NEW_DIR/workspace" 2>/dev/null; then
+    priv mkdir -p "$NEW_DIR" "$NEW_DIR/jobs" "$NEW_DIR/queue" "$NEW_DIR/workspace"
+    priv chown -R "$LOGIN_USER:staff" "$NEW_DIR" 2>/dev/null || true
+  fi
+
+  local pw="" CREATED_PW=0
+  local sysadmin_bin=""
+  sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
+  [ -z "$sysadmin_bin" ] && [ -x /usr/sbin/sysadminctl ] && sysadmin_bin=/usr/sbin/sysadminctl
+  if ! id "$NEW_USER" >/dev/null 2>&1; then
+    if [ -n "$sysadmin_bin" ]; then
+      pw="$(generate_password)"
+      echo "Creating isolated macOS account '$NEW_USER' for Monitor $NEXT_ID (sudo may ask for your password)..."
+      if ! priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw"; then
+        echo "Error: Could not create macOS user '$NEW_USER'. Monitor $NEXT_ID was not created." >&2
+        rm -rf "$NEW_DIR" 2>/dev/null || priv rm -rf "$NEW_DIR"
+        exit 1
+      fi
+      local chd=""
+      chd="$(command -v createhomedir 2>/dev/null || true)"
+      [ -z "$chd" ] && [ -x /usr/sbin/createhomedir ] && chd=/usr/sbin/createhomedir
+      [ -n "$chd" ] && priv "$chd" -c -u "$NEW_USER" >/dev/null 2>&1 || true
+      grant_access_groups "$NEW_USER"
+      CREATED_PW=1
+    else
+      echo "Note: 'sysadminctl' is not available; skipping macOS account creation for '$NEW_USER'."
+    fi
+  else
+    echo "Using existing macOS account '$NEW_USER' for Monitor $NEXT_ID."
+    if [ -n "$sysadmin_bin" ] && [ ! -s "$NEW_DIR/login_password" ]; then
+      pw="$(generate_password)"
+      if priv "$sysadmin_bin" -resetPasswordFor "$NEW_USER" -newPassword "$pw" >/dev/null 2>&1; then
+        CREATED_PW=1
+      else
+        echo "Note: could not set a new login password for existing account '$NEW_USER'. Run 'ghostdesk monitor password $NEXT_ID --reset' after creation."
+        pw=""
+      fi
+    fi
+  fi
+
+  local CREATED_NOW
+  CREATED_NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)"
+  cat > "$NEW_DIR/monitor.env" << EOF_MON
+MONITOR_ID="$NEXT_ID"
+NAME=$(env_quote "$NAME_VAL")
+LABEL=$(env_quote "$NAME_VAL")
+BG_USER=$(env_quote "$NEW_USER")
+TUNNEL_PORT=$(env_quote "$PORT")
+PROFILE=$(env_quote "$PROFILE")
+CREATED_AT=$(env_quote "$CREATED_NOW")
+EOF_MON
+  cat > "$NEW_DIR/display.env" << EOF_DISP
+VD_WIDTH=$W
+VD_HEIGHT=$H
+VD_REFRESH=60
+VD_HIDPI=$HIDPI
+EOF_DISP
+  touch "$NEW_DIR/worker.env" "$NEW_DIR/display_state" "$NEW_DIR/runner.log" "$NEW_DIR/state" "$NEW_DIR/jobs/default.log" "$NEW_DIR/jobs/default.state"
+  printf 'STOPPED\n' > "$NEW_DIR/jobs/default.state"
+  chmod 666 "$NEW_DIR/display.env" "$NEW_DIR/worker.env" "$NEW_DIR/display_state" "$NEW_DIR/runner.log" "$NEW_DIR/state" "$NEW_DIR/jobs/default.log" "$NEW_DIR/jobs/default.state" 2>/dev/null || true
+  chmod 644 "$NEW_DIR/monitor.env" 2>/dev/null || true
+  if [ "$CREATED_PW" -eq 1 ]; then
+    printf '%s\n' "$pw" > "$NEW_DIR/login_password"
+    chmod 600 "$NEW_DIR/login_password" 2>/dev/null || true
+  fi
+  grant_monitor_acl "$NEW_DIR" "$NEW_USER"
+  if id "$NEW_USER" >/dev/null 2>&1 || [ "$USERS_ROOT" != "/Users" ]; then
+    write_launchagent "$NEXT_ID" "$NEW_USER" "$NEW_DIR" || echo "Warning: could not write the LaunchAgent for '$NEW_USER'."
+  fi
+  if [ ! -f "$GLOBAL_DIR/default_monitor" ]; then
+    write_default_monitor "$NEXT_ID"
+  fi
+
+  local hidpi_txt="1x"
+  [ "$HIDPI" -eq 1 ] && hidpi_txt="HiDPI"
+  echo ""
+  echo "Created Monitor $NEXT_ID: '$NAME_VAL'"
+  echo "  Name:        $NAME_VAL"
+  echo "  User:        $NEW_USER"
+  echo "  Tunnel:      127.0.0.1:$PORT -> 5900"
+  echo "  Display:     ${W}x${H} ${hidpi_txt} ($PROFILE profile)"
+  echo "  State:       $NEW_DIR"
+  if [ "$CREATED_PW" -eq 1 ]; then
+    echo "  Login:       user '$NEW_USER', password: $pw"
+    echo "               (saved in $NEW_DIR/login_password, mode 600)"
+  elif [ -s "$NEW_DIR/login_password" ]; then
+    echo "  Login:       user '$NEW_USER', password: $(cat "$NEW_DIR/login_password")"
+  else
+    echo "  Login:       user '$NEW_USER' (password set when the account was created)"
+  fi
+  echo ""
+  echo "Next: ghostdesk -m $NEXT_ID boot"
+  echo "      Sign in in the Screen Sharing window as '$NEW_USER', then run: ghostdesk -m $NEXT_ID hide"
+}
+
+cmd_monitor_remove() {
+  local target="" delete_user=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --delete-user) delete_user=1; shift ;;
+      --json) shift ;;
+      -*) echo "Unknown option for 'monitor remove': $1" >&2; exit 1 ;;
+      *) target="$1"; shift ;;
+    esac
+  done
+  if [ -z "$target" ]; then
+    echo "Usage: ghostdesk monitor remove <ID> [--delete-user]"
+    exit 1
+  fi
+  local rid=""
+  rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
+  if [ "$rid" = "0" ]; then
+    print_monitor0_protection
+    exit 1
+  fi
+  if [ -z "$rid" ] || ! monitor_exists "$rid"; then
+    echo "Unknown monitor '$target'. Run 'ghostdesk monitors' to list monitors and names." >&2
+    exit 1
+  fi
+  set_monitor_context "$rid"
+  load_monitor
+  if runner_alive; then
+    enqueue_request "stop-all"
+    sleep 0.8
+  fi
+  local lc=""
+  lc="$(command -v launchctl 2>/dev/null || true)"
+  [ -z "$lc" ] && [ -x /bin/launchctl ] && lc=/bin/launchctl
+  if id "$BG_USER" >/dev/null 2>&1; then
+    local uid_num="$(id -u "$BG_USER")"
+    [ -n "$lc" ] && priv "$lc" bootout "gui/$uid_num/com.ghostdesk.runner" >/dev/null 2>&1 || true
+    priv rm -f "$USERS_ROOT/$BG_USER/Library/LaunchAgents/com.ghostdesk.runner.plist" 2>/dev/null || true
+    priv pkill -u "$BG_USER" -f "runner.sh m$rid" >/dev/null 2>&1 || true
+    if [ "$BG_USER" != "$LOGIN_USER" ] && [ -n "$lc" ]; then
+      priv "$lc" bootout "gui/$uid_num" >/dev/null 2>&1 || true
+    fi
+  fi
+  pkill -u "$LOGIN_USER" -f "ssh .*${TUNNEL_PORT}:localhost:5900" >/dev/null 2>&1 || true
+  if [ -f "$CAFF_PID_FILE" ]; then
+    kill "$(cat "$CAFF_PID_FILE" 2>/dev/null)" 2>/dev/null || true
+  fi
+  rm -rf "$CTL_DIR" 2>/dev/null || priv rm -rf "$CTL_DIR"
+  local removed_user=0
+  if [ "$delete_user" -eq 1 ] && id "$BG_USER" >/dev/null 2>&1; then
+    local dsedit=""
+    dsedit="$(command -v dseditgroup 2>/dev/null || true)"
+    [ -z "$dsedit" ] && [ -x /usr/sbin/dseditgroup ] && dsedit=/usr/sbin/dseditgroup
+    if [ -n "$dsedit" ]; then
+      local g
+      for g in com.apple.access_ssh com.apple.access_screensharing; do
+        priv "$dsedit" -o edit -d "$BG_USER" -t user "$g" >/dev/null 2>&1 || true
+      done
+    fi
+    local sysadmin_bin=""
+    sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
+    [ -z "$sysadmin_bin" ] && [ -x /usr/sbin/sysadminctl ] && sysadmin_bin=/usr/sbin/sysadminctl
+    if [ -n "$sysadmin_bin" ]; then
+      if priv "$sysadmin_bin" -deleteUser "$BG_USER" >/dev/null 2>&1; then
+        removed_user=1
+        if [ "$USERS_ROOT" = "/Users" ] && [ -d "$USERS_ROOT/$BG_USER" ]; then
+          priv rm -rf "$USERS_ROOT/$BG_USER" 2>/dev/null || true
+        fi
+      else
+        echo "Warning: could not delete macOS user '$BG_USER'; remove it in System Settings -> Users & Groups." >&2
+      fi
+    else
+      echo "Note: 'sysadminctl' is not available; macOS user '$BG_USER' was not deleted."
+    fi
+  fi
+  local cur=""
+  [ -f "$GLOBAL_DIR/default_monitor" ] && cur="$(tr -d '[:space:]' < "$GLOBAL_DIR/default_monitor" 2>/dev/null)"
+  if [ "$cur" = "$rid" ] || [ "$cur" = "m$rid" ] || [ "$cur" = "$MONITOR_NAME" ] || [ "$cur" = "$MONITOR_LABEL" ]; then
+    rm -f "$GLOBAL_DIR/default_monitor" 2>/dev/null || priv rm -f "$GLOBAL_DIR/default_monitor" 2>/dev/null || true
+  fi
+  local usermsg=""
+  if [ "$delete_user" -eq 1 ]; then
+    if [ "$removed_user" -eq 1 ]; then usermsg=" and deleted macOS user '$BG_USER'"; else usermsg=" (macOS user '$BG_USER' was kept)"; fi
+  fi
+  echo "Removed Monitor $rid ($MONITOR_NAME): stopped jobs, tunnel, LaunchAgent and state folder$usermsg."
+}
+
+cmd_monitor_rename() {
+  local target="${1:-}" newname=""
+  if [ -z "$target" ]; then echo "Usage: ghostdesk monitor rename <ID> \"<new name>\""; exit 1; fi
+  shift
+  newname="$*"
+  if [ -z "$newname" ]; then echo "Usage: ghostdesk monitor rename <ID> \"<new name>\""; exit 1; fi
+  local rid=""
+  rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
+  if [ "$rid" = "0" ]; then print_monitor0_protection; exit 1; fi
+  if [ -z "$rid" ] || ! monitor_exists "$rid"; then echo "Unknown monitor '$target'. Run 'ghostdesk monitors'." >&2; exit 1; fi
+  set_monitor_context "$rid"
+  load_monitor
+  newname="$(sanitize_label "$newname")"
+  if [ -z "$newname" ]; then echo "Name cannot be empty." >&2; exit 1; fi
+  local created="${CREATED_AT:-$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date)}"
+  local tmp="$CONFIG_FILE.tmp.$$"
+  {
+    printf 'MONITOR_ID="%s"\n' "$MONITOR_ID"
+    printf 'NAME=%s\n' "$(env_quote "$newname")"
+    printf 'LABEL=%s\n' "$(env_quote "$newname")"
+    printf 'BG_USER=%s\n' "$(env_quote "$BG_USER")"
+    printf 'TUNNEL_PORT=%s\n' "$(env_quote "$TUNNEL_PORT")"
+    printf 'PROFILE=%s\n' "$(env_quote "$MONITOR_PROFILE")"
+    printf 'CREATED_AT=%s\n' "$(env_quote "$created")"
+  } > "$tmp" && mv -f "$tmp" "$CONFIG_FILE"
+  chmod 644 "$CONFIG_FILE" 2>/dev/null || true
+  echo "Renamed Monitor $MONITOR_ID to '$newname'."
+}
+
+cmd_monitor_password() {
+  local target="${1:-}" reset=0
+  if [ "$target" = "--reset" ]; then reset=1; target="${2:-}"; fi
+  if [ -z "$target" ]; then
+    local def="$(resolve_default_monitor)"
+    if monitor_exists "$def"; then target="$def"; else echo "Usage: ghostdesk monitor password <ID> [--reset]"; exit 1; fi
+  fi
+  local rid=""
+  rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
+  if [ "$rid" = "0" ]; then print_monitor0_protection; exit 1; fi
+  if [ -z "$rid" ] || ! monitor_exists "$rid"; then echo "Unknown monitor '$target'. Run 'ghostdesk monitors'." >&2; exit 1; fi
+  set_monitor_context "$rid"
+  load_monitor
+  if [ "$reset" -eq 1 ]; then
+    local sysadmin_bin=""
+    sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
+    [ -z "$sysadmin_bin" ] && [ -x /usr/sbin/sysadminctl ] && sysadmin_bin=/usr/sbin/sysadminctl
+    if [ -z "$sysadmin_bin" ] || ! id "$BG_USER" >/dev/null 2>&1; then
+      echo "Error: cannot reset the password for '$BG_USER' (macOS account or sysadminctl unavailable)." >&2
+      exit 1
+    fi
+    local pw="$(generate_password)"
+    if ! priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw"; then
+      echo "Error: macOS password reset failed for '$BG_USER'." >&2
+      exit 1
+    fi
+    printf '%s\n' "$pw" > "$LOGIN_PW_FILE"
+    chmod 600 "$LOGIN_PW_FILE" 2>/dev/null || true
+    echo "Reset password for '$BG_USER' (Monitor $MONITOR_ID): $pw"
+    echo "Saved in $LOGIN_PW_FILE (mode 600)."
+    return 0
+  fi
+  echo "Monitor:  $MONITOR_ID ($MONITOR_NAME)"
+  echo "Login:    $BG_USER"
+  echo "Viewer:   vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
+  if [ -s "$LOGIN_PW_FILE" ]; then
+    echo "Password: $(cat "$LOGIN_PW_FILE")"
+    echo "Stored:   $LOGIN_PW_FILE (mode 600)"
+  else
+    echo "Password: (not stored in $LOGIN_PW_FILE; use 'ghostdesk monitor password $MONITOR_ID --reset' to set a new one)"
+  fi
+}
+
+cmd_monitor_repair() {
+  local target="${1:-}"
+  if [ -z "$target" ]; then echo "Usage: ghostdesk monitor repair <ID>"; exit 1; fi
+  local rid=""
+  rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
+  if [ "$rid" = "0" ]; then print_monitor0_protection; exit 1; fi
+  if [ -z "$rid" ] || ! monitor_exists "$rid"; then echo "Unknown monitor '$target'. Run 'ghostdesk monitors'." >&2; exit 1; fi
+  set_monitor_context "$rid"
+  load_monitor
+  mkdir -p "$CTL_DIR" "$JOBS_DIR" "$CMD_QUEUE_DIR" "$WORKSPACE_DIR" 2>/dev/null || true
+  grant_access_groups "$BG_USER"
+  grant_monitor_acl "$CTL_DIR" "$BG_USER"
+  write_launchagent "$MONITOR_ID" "$BG_USER" "$CTL_DIR" || echo "Warning: could not write the LaunchAgent." 
+  echo "Repaired Monitor $MONITOR_ID ($MONITOR_NAME): folder permissions, access groups and LaunchAgent."
+}
+
+cmd_monitor_dispatch() {
+  local sub="${1:-}"
+  shift 2>/dev/null || true
+  case "$sub" in
+    list|ls) list_monitors "$@" ;;
+    plan) cmd_monitor_plan "$@" ;;
+    create|add|new) cmd_monitor_create "$@" ;;
+    remove|rm|delete) cmd_monitor_remove "$@" ;;
+    rename) cmd_monitor_rename "$@" ;;
+    password|passwd) cmd_monitor_password "$@" ;;
+    repair) cmd_monitor_repair "$@" ;;
+    ""|help|--help|-h)
+      cat << 'EOF_MONITOR_HELP'
+GhostDesk monitor lifecycle (Monitor 0 is your original desktop: read-only & protected)
 
 Usage:
-  ghostdesk [--session <name>] <command> [options]
+  ghostdesk monitors [--json]                 List Monitor 0 + virtual monitors + RAM bar (alias: monitor list)
+  ghostdesk monitor plan [options]            Pre-flight RAM calculation without creating anything
+  ghostdesk monitor create [options]          Create the next virtual monitor (ID auto-increments)
+  ghostdesk monitor remove <ID> [--delete-user]  Stop and delete a virtual monitor
+  ghostdesk monitor rename <ID> "<new name>"  Give a monitor a custom name
+  ghostdesk monitor password <ID> [--reset]   Show (or reset) the monitor's login password
+  ghostdesk monitor repair <ID>               Re-apply permissions, access groups and LaunchAgent
 
-Sessions & App:
-  sessions                                List all isolated sessions and their status
-  use <name>                              Set the default session for terminal commands
-  ui [--port 4780] [--no-open]            Open the Session Switcher UI (also GhostDesk Sessions.app)
-  boot-all [--hide]                       Boot every session and open its viewer
-  shutdown-all                            Stop every session's jobs, tunnels and viewers
+Options for plan / create:
+  --resolution <WxH|preset>   1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT (default: 1920x1080)
+  --hidpi                     Use HiDPI (4x compute surfaces, higher RAM cost)
+  --profile <light|standard|heavy>  Workload tier (default: standard)
+  --name "<label>"            Custom name for the monitor
 
-Monitor & Display Commands:
-  boot [--hide]                           Boot a session, its tunnel & sleep guard (alias: desktop)
-  hide                                    Hide viewers completely (zero windows on your screen, zero throttling)
-  view                                    Bring the live viewer window on screen
-  peek [--open] [out.png]                 Snap a headless PNG screenshot of the session monitor
-  record [seconds] [--open] [out.mov]     Record a headless .mov video of the session monitor (default 10s)
+Monitor IDs auto-increment (1, 2, 3, ... N) with no software cap. The RAM gate refuses
+any create/boot that would exceed safe available RAM or when memory pressure >= WARN.
+There is no --force flag.
+EOF_MONITOR_HELP
+      ;;
+    *) echo "Unknown 'monitor' subcommand: $sub. Run 'ghostdesk monitor --help'." >&2; exit 1 ;;
+  esac
+}
+
+cmd_doctor() {
+  echo "== GhostDesk Multi-Monitor Diagnostics =="
+  require_python
+  echo "-- Monitor 0 (Original Session — Host Console, read-only) --"
+  "$PYTHON_BIN" "$RAM_GUARD" monitor0 --global-dir "$GLOBAL_DIR" 2>/dev/null | sed 's/^/  /'
+  echo "-- Shared runtime --"
+  [ -x "$GLOBAL_DIR/runner.sh" ] && echo "[OK]   Runner '$GLOBAL_DIR/runner.sh' installed" || echo "[FAIL] '$GLOBAL_DIR/runner.sh' missing (re-run ./install.sh)"
+  [ -f "$RAM_GUARD" ] && echo "[OK]   RAM guard present ($RAM_GUARD)" || echo "[FAIL] RAM guard missing ($RAM_GUARD)"
+  if [ -x "$VDISPLAY_BIN" ]; then
+    echo "[OK]   Native CGVirtualDisplay binary compiled ($VDISPLAY_BIN)"
+  else
+    echo "[INFO] Native vdisplay binary not compiled (optional; uses macOS built-in virtual display)"
+  fi
+  nc -z localhost 22 >/dev/null 2>&1 && echo "[OK]   Remote Login (SSH port 22) is ON" || echo "[FAIL] Remote Login (SSH port 22) is OFF"
+  nc -z localhost 5900 >/dev/null 2>&1 && echo "[OK]   Screen Sharing (port 5900) is ON" || echo "[FAIL] Screen Sharing (port 5900) is OFF"
+  if [ -f "$KEY_PATH" ] && ssh -i "$KEY_PATH" -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost true >/dev/null 2>&1; then
+    echo "[OK]   Passwordless loopback SSH verified"
+  else
+    echo "[FAIL] Passwordless loopback SSH failed (check Remote Login & ~/.ssh/authorized_keys)"
+  fi
+  if [ "$(defaults read com.apple.ScreenSharing NSAppSleepDisabled 2>/dev/null)" = "1" ]; then
+    echo "[OK]   App Nap disabled for background display link"
+  else
+    echo "[WARN] App Nap flag not yet set on ScreenSharing (auto-set on 'ghostdesk boot')"
+  fi
+  local hmode="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 'unknown')"
+  if [ "$hmode" = "700" ]; then
+    echo "[OK]   Primary home folder locked to 700 (isolated users cannot read it)"
+  else
+    echo "[WARN] Primary home folder mode is $hmode; run 'chmod 700 ~' to block isolated monitors from reading it"
+  fi
+  local ids=($(list_monitor_ids))
+  echo "-- Virtual monitors (${#ids[@]} created) --"
+  if [ ${#ids[@]} -eq 0 ]; then
+    echo "[INFO] No virtual monitors yet. Create one: ghostdesk monitor create --resolution 1080p --profile standard --name \"My Monitor\""
+    return 0
+  fi
+  local id sf muser mname
+  for id in $ids; do
+    sf="$MONITORS_DIR/m$id/monitor.env"
+    muser="$(env_get "$sf" BG_USER)"; [ -z "$muser" ] && muser="ghostdesk$id"
+    mname="$(env_get "$sf" NAME)"; [ -z "$mname" ] && mname="Monitor $id"
+    echo "Monitor $id — $mname | user=$muser"
+    id "$muser" >/dev/null 2>&1 && echo "  [OK]   Isolated macOS user '$muser' exists" || echo "  [WARN] User '$muser' missing (run 'ghostdesk monitor repair $id') or re-run ./install.sh)"
+    if [ -f "$USERS_ROOT/$muser/Library/LaunchAgents/com.ghostdesk.runner.plist" ]; then
+      echo "  [OK]   Aqua LaunchAgent installed for '$muser'"
+    else
+      echo "  [WARN] LaunchAgent missing for '$muser' (run 'ghostdesk monitor repair $id')"
+    fi
+    if [ -f "$MONITORS_DIR/m$id/runner.pid" ] && kill -0 "$(cat "$MONITORS_DIR/m$id/runner.pid" 2>/dev/null)" 2>/dev/null; then
+      echo "  [OK]   Aqua session is ACTIVE"
+    else
+      echo "  [INFO] Offline (run 'ghostdesk -m $id boot')"
+    fi
+  done
+}
+
+print_help() {
+  cat << 'EOF_HELP'
+GhostDesk — Infinite RAM-Gated Virtual Monitors for macOS
+
+Monitor 0 is your Mac's original login session (read-only & protected).
+Virtual monitors 1..N are separate macOS Aqua sessions, created on demand and
+gated strictly by live hardware RAM.
+
+Usage:
+  ghostdesk [-m <ID|name>] <command> [options]      (default monitor: lowest ID / default_monitor)
+
+Monitors & Web App:
+  monitors [--json]                       List Monitor 0 + virtual monitors 1..N + system RAM bar (alias: list)
+  monitor list                            Same as 'monitors'
+  monitor plan [--resolution WxH|preset] [--hidpi] [--profile light|standard|heavy]
+                                          Pre-flight RAM calculation (no changes; exit 1 if it does not fit)
+  monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"]
+                                          Create the next virtual monitor (ID auto-increments; RAM-gated)
+  monitor remove <ID> [--delete-user]     Stop jobs, remove tunnel/LaunchAgent/state; never touches Monitor 0
+  monitor rename <ID> "<new name>"        Name or rename a monitor
+  monitor password <ID> [--reset]         Show (or reset) the monitor's login password
+  monitor repair <ID>                     Re-apply permissions, access groups and LaunchAgent
+  use <ID|name>                           Set the default monitor for terminal commands
+  boot-all [--hide] | shutdown-all        Boot or stop every virtual monitor
+  ui [--port 4780] [--no-open]            Open the GhostDesk web app (also GhostDesk Sessions.app)
+
+Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
+  status [--json]                         Show monitor, display, jobs, viewer, tunnel, sleep guard & RAM
+  boot [--hide]                           RAM-gate, boot monitor + tunnel + sleep guard (alias: desktop)
+  hide                                    Hide viewers completely (zero windows, zero throttling)
+  view                                    Bring the monitor's viewer window on screen
+  peek [--open] [out.png]                 Snap a headless PNG screenshot of the monitor
+  record [seconds] [--open] [out.mov]     Record a headless .mov video of the monitor (default 10s)
   resolution [WxH|preset] [--hidpi]       View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
-  shutdown                                Stop this session's jobs, viewer link, tunnel & sleep guard
-
-Multi-Job & App Execution Commands:
-  open-app "<App Name>" [args...]         Launch any macOS GUI app onto the session monitor (e.g. "Google Chrome")
-  exec "<command>"                        Run a synchronous shell/GUI command inside the session (waits up to 10 min)
+  shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
+  open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
+  exec "<command>"                        Run a synchronous shell/GUI command inside the monitor (up to 10 min)
   set-cmd [--job <name>] "<command>"      Set command for the default workload or a named job
-  start [--job <name>] ["<command>"]      Start a continuous job on the session monitor
-  stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing open GUI apps
+  start [--job <name>] ["<command>"]      Start a continuous job on the monitor
+  stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing GUI apps
   restart [--job <name>]                  Restart a job cleanly
-  jobs                                    List all configured/running jobs on the session
+  jobs                                    List all configured/running jobs on the monitor
   logs [--job <name>] [--recent|--clear]  Stream live stdout/stderr for a job
-
-Workspace, Clipboard & Environment Bridge:
-  push <local_path> [dest_subpath]        Copy file/folder into the session workspace with permissions set
-  pull <workspace_rel_path> [local_dest]  Copy file/folder from the session workspace to local path
-  clip-set "<text>" | clip-get            Explicitly write or read the session's isolated clipboard
+  push <local_path> [dest_subpath]        Copy file/folder into the monitor workspace with permissions set
+  pull <workspace_rel_path> [local_dest]  Copy file/folder from the monitor workspace to local path
+  clip-set "<text>" | clip-get            Explicitly write or read the monitor's isolated clipboard
   env {list|set K=V|unset K|import <f>|clear}  Manage env vars/API keys injected into isolated jobs
 
 Diagnostics:
-  status [--json]                         Show session, virtual display, jobs, viewer, tunnel & sleep guard
-  doctor                                  Verify macOS sharing ports, SSH keys, display isolation & permissions
+  doctor                                  Verify sharing ports, SSH keys, RAM guard, display & permissions
   version                                 Show GhostDesk version
   help                                    Show this help message
+
+Hard protection: any mutating command targeting -m 0 aborts with exit code 1.
+The RAM gate has no --force flag: if RAM needed > safe available or memory pressure
+is WARN/CRITICAL, create and boot refuse with exit code 1.
 EOF_HELP
 }
 
-case "$1" in
-  help|--help|-h|""|version|--version|-v|sessions|use|ui|boot-all|shutdown-all) : ;;
-  *) require_session ;;
+PER_MONITOR=0
+case "${1:-}" in
+  help|--help|-h|""|version|--version|-v|monitors|list|sessions|monitor|use|ui|boot-all|shutdown-all|doctor) PER_MONITOR=0 ;;
+  *) PER_MONITOR=1 ;;
 esac
 
-case "$1" in
-  sessions)
-    list_sessions
+if [ "$PER_MONITOR" -eq 1 ]; then
+  init_monitor_context
+  if [ "$1" = "status" ] && [ "$MONITOR_MODE" = "host" ]; then
+    shift 2>/dev/null || true
+    JSON_M0=0
+    [ "${1:-}" = "--json" ] && JSON_M0=1
+    require_python
+    if [ "$JSON_M0" -eq 1 ]; then
+      "$PYTHON_BIN" "$RAM_GUARD" monitor0 --json --global-dir "$GLOBAL_DIR"
+    else
+      "$PYTHON_BIN" "$RAM_GUARD" monitor0 --global-dir "$GLOBAL_DIR"
+    fi
+    exit $?
+  fi
+  if [ "$MONITOR_MODE" = "host" ]; then
+    print_monitor0_protection
+    exit 1
+  fi
+  require_monitor
+  load_monitor
+fi
+
+case "${1:-}" in
+  monitors|list|sessions)
+    shift
+    list_monitors "$@"
+    ;;
+
+  monitor)
+    shift
+    cmd_monitor_dispatch "$@"
     ;;
 
   use)
     shift
-    TARGET_NAME="$(sanitize_session "${1:-}")"
-    if [ -z "$1" ] || [ ! -f "$SESSIONS_DIR/$TARGET_NAME/session.env" ]; then
-      echo "Usage: ghostdesk use <session>"
-      list_sessions
-      exit 1
-    fi
-    umask 000
-    printf '%s\n' "$TARGET_NAME" > "$GLOBAL_DIR/default_session"
-    chmod 666 "$GLOBAL_DIR/default_session" 2>/dev/null || true
-    echo "Default session is now '$TARGET_NAME'. Commands use it unless you pass --session <name>."
+    cmd_use "$@"
     ;;
 
   ui)
     shift
-    UI_PORT="4780"
-    UI_OPEN=1
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        --port|-p)
-          if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2//[0-9]/}" != "" ] || [ "$2" -lt 1 ] || [ "$2" -gt 65535 ]; then
-            echo "Usage: ghostdesk ui [--port 4780] [--no-open]" >&2
-            exit 1
-          fi
-          UI_PORT="$2"
-          shift 2
-          ;;
-        --no-open)
-          UI_OPEN=0
-          shift
-          ;;
-        *)
-          echo "Usage: ghostdesk ui [--port 4780] [--no-open]" >&2
-          exit 1
-          ;;
-      esac
-    done
-    UI_SERVER="$GLOBAL_DIR/ui/session_ui_server.py"
-    if [ ! -f "$UI_SERVER" ]; then
-      echo "Session UI is not installed. Re-run ./install.sh from the repo."
-      exit 1
-    fi
-    PYTHON_BIN="$(command -v python3 2>/dev/null || true)"
-    if [ -z "$PYTHON_BIN" ] || ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info[0] >= 3 else 1)' >/dev/null 2>&1; then
-      echo "Python 3 is required for the Session UI. Run 'xcode-select --install' and try again."
-      exit 1
-    fi
-    UI_TOKEN_FILE="$HOME/.ghostdesk_ui_token_${UI_PORT}"
-    if curl -s -m 1 "http://127.0.0.1:${UI_PORT}/api/health" 2>/dev/null | grep -q '"ghostdesk-ui"'; then
-      if [ "$UI_OPEN" -eq 1 ]; then
-        if [ -s "$UI_TOKEN_FILE" ]; then
-          open "http://127.0.0.1:${UI_PORT}/?token=$(tr -d '[:space:]' < "$UI_TOKEN_FILE")"
-        else
-          echo "GhostDesk Session UI is running at http://127.0.0.1:${UI_PORT}/, but its access token file is missing. Restart it with 'ghostdesk ui'."
-          exit 1
-        fi
-      fi
-      echo "GhostDesk Session UI is already running at http://127.0.0.1:${UI_PORT}/"
-      exit 0
-    fi
-    if [ "$UI_OPEN" -eq 1 ]; then
-      echo "Starting GhostDesk Session UI at http://127.0.0.1:${UI_PORT}/ (Ctrl+C to stop)..."
-      "$PYTHON_BIN" "$UI_SERVER" --port "$UI_PORT" --open &
-      UI_PID=$!
-      trap 'kill $UI_PID 2>/dev/null || true' INT TERM
-      wait $UI_PID
-    else
-      exec "$PYTHON_BIN" "$UI_SERVER" --port "$UI_PORT"
-    fi
+    cmd_ui "$@"
     ;;
 
   boot-all)
-    shift 2>/dev/null || true
-    HIDE_FLAG=""
-    [ "$1" = "--hide" ] && HIDE_FLAG="--hide"
-    SELF="$(self_bin)"
-    for sf in "$SESSIONS_DIR"/*/session.env(N); do
-      SNAME="${sf:h:t}"
-      echo "--- Booting session '$SNAME' ---"
-      "$SELF" --session "$SNAME" boot $HIDE_FLAG || true
-    done
+    shift
+    cmd_boot_all "$@"
     ;;
 
   shutdown-all)
-    SELF="$(self_bin)"
-    for sf in "$SESSIONS_DIR"/*/session.env(N); do
-      SNAME="${sf:h:t}"
-      "$SELF" --session "$SNAME" shutdown || true
-    done
-    osascript -e 'quit app "Screen Sharing"' 2>/dev/null || true
-    echo "Stopped every GhostDesk session."
+    shift
+    cmd_shutdown_all "$@"
+    ;;
+
+  doctor)
+    shift
+    cmd_doctor "$@"
     ;;
 
   boot|desktop)
     shift 2>/dev/null || true
     HIDE_BOOT=0
-    [ "$1" = "--hide" ] && HIDE_BOOT=1
+    [ "${1:-}" = "--hide" ] && HIDE_BOOT=1
+    if ! runner_alive; then
+      require_python
+      "$PYTHON_BIN" "$RAM_GUARD" plan --global-dir "$GLOBAL_DIR" --monitor "$MONITOR_ID"
+      if [ $? -ne 0 ]; then
+        echo "Monitor $MONITOR_ID ('$MONITOR_NAME') was NOT booted: the RAM gate refused it."
+        exit 1
+      fi
+    fi
     ensure_services || exit 1
     ensure_tunnel_and_awake || exit 1
-    open -g "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
-    echo "Connected separate monitor session '$SESSION_NAME' ($SESSION_LABEL) for '$BG_USER'."
-    echo "First-time prompt: Sign in as '$BG_USER' and choose 'Log in as yourself'."
+    open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open -g "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
+    echo "Connected separate monitor $MONITOR_ID ('$MONITOR_NAME') for '$BG_USER'."
+    echo "First-time prompt: sign in as '$BG_USER' (password: ghostdesk monitor password $MONITOR_ID)."
+    wait_for_runner_or_diagnose 60 || exit 1
     if [ "$HIDE_BOOT" -eq 1 ]; then
-      for _ in {1..25}; do
-        runner_alive && break
-        sleep 0.4
-      done
       sleep 0.5
       hide_viewer_window
     else
-      echo "Tip: Run 'ghostdesk hide' once logged in for completely invisible zero-window operation."
+      echo "Tip: Run 'ghostdesk -m $MONITOR_ID hide' after sign-in for completely invisible zero-window operation."
     fi
     ;;
 
   view)
     ensure_services || exit 1
     ensure_tunnel_and_awake || exit 1
-    open "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
+    open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
     osascript -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
-    echo "Showing live separate monitor for session '$SESSION_NAME' ($SESSION_LABEL, user '$BG_USER')."
+    echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER')."
     ;;
 
   hide)
@@ -487,7 +1519,7 @@ case "$1" in
 
   peek)
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
       exit 1
     fi
     shift
@@ -510,7 +1542,7 @@ case "$1" in
     done
     if [ ! -f "$PEEK_DONE_FILE" ] || [ "$(cat "$PEEK_DONE_FILE" 2>/dev/null)" != "0" ] || [ ! -s "$PEEK_OUT_FILE" ]; then
       rm -f "$PEEK_DONE_FILE" "$PEEK_OUT_FILE" 2>/dev/null || true
-      echo "Screenshot failed. Inside '$BG_USER' (ghostdesk view), enable Screen Recording for /bin/zsh."
+      echo "Screenshot failed. Inside '$BG_USER' (ghostdesk -m $MONITOR_ID view), enable Screen Recording for /bin/zsh."
       exit 1
     fi
     if [ -n "$OUT_PATH" ]; then
@@ -528,7 +1560,7 @@ case "$1" in
 
   record)
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
       exit 1
     fi
     shift
@@ -543,7 +1575,7 @@ case "$1" in
       esac
     done
     rm -f "$REC_DONE" 2>/dev/null || true
-    echo "Recording separate monitor headlessly for ${SECS}s..."
+    echo "Recording separate monitor $MONITOR_ID headlessly for ${SECS}s..."
     enqueue_request "record" "default" "$SECS"
     MAX_TICKS=$(( (SECS + 8) * 4 ))
     for (( i = 0; i < MAX_TICKS; i++ )); do
@@ -566,32 +1598,26 @@ case "$1" in
 
   resolution|res)
     shift
+    local VD_WIDTH=1920 VD_HEIGHT=1080 VD_REFRESH=60 VD_HIDPI=0
     if [ $# -eq 0 ]; then
-      [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
-      echo "Configured Monitor:   ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-60}Hz (HiDPI=${VD_HIDPI:-0})"
-      echo "Live Monitor Status:  $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'UNKNOWN')"
+      load_display_env
+      echo "Monitor:             $MONITOR_ID ($MONITOR_NAME)"
+      echo "Configured Display:  ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-60}Hz (HiDPI=${VD_HIDPI:-0})"
+      echo "Live Display:        $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'UNKNOWN')"
       echo "Presets: 1080p (1920x1080), 1440p (2560x1440), 4k (3840x2160), ultrawide (3440x1440), or WIDTHxHEIGHT"
       exit 0
     fi
     RES_SPEC="$1"
     shift
-    case "$RES_SPEC" in
-      1080p|fhd)       NEW_W=1920; NEW_H=1080 ;;
-      1440p|qhd|2k)    NEW_W=2560; NEW_H=1440 ;;
-      4k|uhd)          NEW_W=3840; NEW_H=2160 ;;
-      ultrawide|uw)    NEW_W=3440; NEW_H=1440 ;;
-      *)
-        if [[ "$RES_SPEC" =~ ^([0-9]+)x([0-9]+)$ ]]; then
-          NEW_W="${match[1]}"
-          NEW_H="${match[2]}"
-        else
-          echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
-          exit 1
-        fi
-        ;;
-    esac
-    [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
+    if ! parse_resolution "$RES_SPEC"; then
+      echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
+      exit 1
+    fi
+    NEW_W="$NEW_W"
+    NEW_H="$NEW_H"
+    load_display_env
     NEW_HIDPI="${VD_HIDPI:-0}"
+    NEW_HIDPI=$((10#$NEW_HIDPI))
     NEW_REFRESH="${VD_REFRESH:-60}"
     while [ $# -gt 0 ]; do
       case "$1" in
@@ -611,9 +1637,9 @@ EOF_DENV
     if runner_alive; then
       enqueue_request "reload-display"
       sleep 0.8
-      echo "Updated separate monitor: $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo "${NEW_W}x${NEW_H}")"
+      echo "Updated monitor $MONITOR_ID display: $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo "${NEW_W}x${NEW_H}")"
     else
-      echo "Saved monitor config ${NEW_W}x${NEW_H}@${NEW_REFRESH}Hz (HiDPI=$NEW_HIDPI) for next boot."
+      echo "Saved monitor $MONITOR_ID display ${NEW_W}x${NEW_H}@${NEW_REFRESH}Hz (HiDPI=$NEW_HIDPI) for next boot."
     fi
     ;;
 
@@ -624,7 +1650,7 @@ EOF_DENV
       exit 1
     fi
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
       exit 1
     fi
     APP_NAME="$1"
@@ -634,7 +1660,7 @@ EOF_DENV
       OPEN_CMD="$OPEN_CMD $(printf '%q' "$extra")"
     done
     enqueue_request "open-app" "default" "$OPEN_CMD"
-    echo "Opened '$APP_NAME' on separate monitor ($BG_USER)."
+    echo "Opened '$APP_NAME' on separate monitor $MONITOR_ID ($BG_USER)."
     ;;
 
   exec)
@@ -644,7 +1670,7 @@ EOF_DENV
       exit 1
     fi
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
       exit 1
     fi
     REQ_ID="$(date +%s)_$$_$RANDOM"
@@ -657,7 +1683,7 @@ EOF_DENV
       sleep 0.25
     done
     if [ ! -f "$DONE_FILE" ]; then
-      echo "Command is still running after 10 minutes. Use 'ghostdesk start --job <name> \"...\"' for long-running servers/agents."
+      echo "Command is still running after 10 minutes. Use 'ghostdesk -m $MONITOR_ID start --job <name> \"...\"' for long-running servers/agents."
       exit 1
     fi
     [ -f "$OUT_FILE" ] && cat "$OUT_FILE"
@@ -684,7 +1710,7 @@ EOF_DENV
       cp -f "$SRC_PATH" "$TARGET_PATH"
     fi
     chmod -R a+rwX "$TARGET_PATH" 2>/dev/null || true
-    echo "Pushed to separate monitor workspace: $TARGET_PATH"
+    echo "Pushed to monitor $MONITOR_ID workspace: $TARGET_PATH"
     ;;
 
   pull)
@@ -697,7 +1723,7 @@ EOF_DENV
     fi
     FULL_SRC="$WORKSPACE_DIR/$REL_SRC"
     if [ ! -e "$FULL_SRC" ]; then
-      echo "Not found in workspace: $FULL_SRC"
+      echo "Not found in monitor $MONITOR_ID workspace: $FULL_SRC"
       exit 1
     fi
     cp -R "$FULL_SRC" "$LOCAL_DEST"
@@ -711,7 +1737,7 @@ EOF_DENV
       exit 1
     fi
     if ! runner_alive; then
-      echo "Separate monitor session is offline."
+      echo "Separate monitor $MONITOR_ID is offline."
       exit 1
     fi
     umask 000
@@ -723,12 +1749,12 @@ EOF_DENV
       [ -f "$CLIP_DONE" ] && break
       sleep 0.15
     done
-    echo "Updated separate monitor clipboard (primary clipboard untouched)."
+    echo "Updated monitor $MONITOR_ID clipboard (primary clipboard untouched)."
     ;;
 
   clip-get)
     if ! runner_alive; then
-      echo "Separate monitor session is offline."
+      echo "Separate monitor $MONITOR_ID is offline."
       exit 1
     fi
     rm -f "$CLIP_DONE" 2>/dev/null || true
@@ -761,7 +1787,7 @@ EOF_DENV
           exit 1
         fi
         KEY_NAME="${1%%=*}"
-        if [[ ! "$KEY_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        if [[ "$KEY_NAME" != [A-Za-z_]* || "$KEY_NAME" == *[^A-Za-z0-9_]* ]]; then
           echo "Invalid variable name '$KEY_NAME'. Use letters, digits and underscores, and do not start with a digit."
           exit 1
         fi
@@ -769,21 +1795,21 @@ EOF_DENV
         printf '%s\n' "$1" >> "${WORKER_ENV}.tmp"
         mv -f "${WORKER_ENV}.tmp" "$WORKER_ENV"
         chmod 666 "$WORKER_ENV" 2>/dev/null || true
-        echo "Set '$KEY_NAME' for isolated monitor jobs."
+        echo "Set '$KEY_NAME' for isolated monitor $MONITOR_ID jobs."
         ;;
       unset)
         if [ -z "$1" ]; then
           echo "Usage: ghostdesk env unset KEY"
           exit 1
         fi
-        if [[ ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+        if [[ "$1" != [A-Za-z_]* || "$1" == *[^A-Za-z0-9_]* ]]; then
           echo "Invalid variable name '$1'."
           exit 1
         fi
         grep -v "^${1}=" "$WORKER_ENV" > "${WORKER_ENV}.tmp" 2>/dev/null || true
         mv -f "${WORKER_ENV}.tmp" "$WORKER_ENV"
         chmod 666 "$WORKER_ENV" 2>/dev/null || true
-        echo "Removed '$1' from isolated monitor environment."
+        echo "Removed '$1' from monitor $MONITOR_ID environment."
         ;;
       import)
         if [ -z "$1" ] || [ ! -f "$1" ]; then
@@ -808,14 +1834,14 @@ EOF_DENV
   set-cmd)
     shift
     JOB_NAME="default"
-    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+    if [ "${1:-}" = "--job" ] || [ "${1:-}" = "-j" ]; then
       JOB_NAME="$(sanitize_job "$2")"
       shift 2
     fi
     CFILE="$(job_cmd_file "$JOB_NAME")"
     if [ -z "$*" ]; then
       echo "Job '$JOB_NAME' command: $(cat "$CFILE" 2>/dev/null || echo '(not set)')"
-      echo "Usage: ghostdesk set-cmd [--job <name>] \"<command>\""
+      echo "Usage: ghostdesk -m $MONITOR_ID set-cmd [--job <name>] \"<command>\""
       exit 0
     fi
     warn_if_private_home "$*"
@@ -823,14 +1849,13 @@ EOF_DENV
     mkdir -p "$JOBS_DIR"
     printf '%s\n' "$*" > "$CFILE"
     chmod 666 "$CFILE" 2>/dev/null || true
-    [ "$JOB_NAME" = "default" ] && printf '%s\n' "$*" > "$CTL_DIR/task_cmd"
-    echo "Configured job '$JOB_NAME': $*"
+    echo "Configured job '$JOB_NAME' on monitor $MONITOR_ID: $*"
     ;;
 
   start)
     shift
     JOB_NAME="default"
-    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+    if [ "${1:-}" = "--job" ] || [ "${1:-}" = "-j" ]; then
       JOB_NAME="$(sanitize_job "$2")"
       shift 2
     fi
@@ -841,23 +1866,22 @@ EOF_DENV
       CFILE="$(job_cmd_file "$JOB_NAME")"
       printf '%s\n' "$*" > "$CFILE"
       chmod 666 "$CFILE" 2>/dev/null || true
-      [ "$JOB_NAME" = "default" ] && printf '%s\n' "$*" > "$CTL_DIR/task_cmd"
     fi
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' and sign into '$BG_USER' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' and sign into '$BG_USER' first."
       exit 1
     fi
     enqueue_request "start" "$JOB_NAME"
     if wait_for_job_state "$JOB_NAME" "RUNNING"; then
       sleep 0.35
       if [ "$(cat "$(job_state_file "$JOB_NAME")" 2>/dev/null)" = "RUNNING" ]; then
-        echo "Job '$JOB_NAME': STARTED on separate monitor (PID $(cat "$(job_pid_file "$JOB_NAME")" 2>/dev/null || echo '?'))"
+        echo "Job '$JOB_NAME': STARTED on monitor $MONITOR_ID (PID $(cat "$(job_pid_file "$JOB_NAME")" 2>/dev/null || echo '?'))"
       else
-        echo "Job '$JOB_NAME' exited immediately. Check 'ghostdesk logs --job $JOB_NAME --recent'."
+        echo "Job '$JOB_NAME' exited immediately. Check 'ghostdesk -m $MONITOR_ID logs --job $JOB_NAME --recent'."
         exit 1
       fi
     else
-      echo "Start signal sent to '$JOB_NAME', but it did not stay running. Run 'ghostdesk logs --job $JOB_NAME --recent'."
+      echo "Start signal sent to '$JOB_NAME', but it did not stay running. Run 'ghostdesk -m $MONITOR_ID logs --job $JOB_NAME --recent'."
       exit 1
     fi
     ;;
@@ -865,17 +1889,17 @@ EOF_DENV
   stop)
     shift
     if ! runner_alive; then
-      echo "Separate monitor session is offline."
+      echo "Separate monitor $MONITOR_ID is offline."
       exit 1
     fi
-    if [ "$1" = "--all" ] || [ "$1" = "-a" ]; then
+    if [ "${1:-}" = "--all" ] || [ "${1:-}" = "-a" ]; then
       enqueue_request "stop-all"
       sleep 0.8
-      echo "Stopped all running jobs on separate monitor."
+      echo "Stopped all running jobs on monitor $MONITOR_ID."
       exit 0
     fi
     JOB_NAME="default"
-    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+    if [ "${1:-}" = "--job" ] || [ "${1:-}" = "-j" ]; then
       JOB_NAME="$(sanitize_job "$2")"
       shift 2
     fi
@@ -883,19 +1907,19 @@ EOF_DENV
     if wait_for_job_state "$JOB_NAME" "STOPPED"; then
       echo "Job '$JOB_NAME': STOPPED"
     else
-      echo "Stop signal sent to '$JOB_NAME'. Check 'ghostdesk jobs'."
+      echo "Stop signal sent to '$JOB_NAME'. Check 'ghostdesk -m $MONITOR_ID jobs'."
     fi
     ;;
 
   restart)
     shift
     JOB_NAME="default"
-    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+    if [ "${1:-}" = "--job" ] || [ "${1:-}" = "-j" ]; then
       JOB_NAME="$(sanitize_job "$2")"
       shift 2
     fi
     if ! runner_alive; then
-      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
       exit 1
     fi
     enqueue_request "restart" "$JOB_NAME"
@@ -903,12 +1927,12 @@ EOF_DENV
     if wait_for_job_state "$JOB_NAME" "RUNNING"; then
       echo "Job '$JOB_NAME': RESTARTED (PID $(cat "$(job_pid_file "$JOB_NAME")" 2>/dev/null || echo '?'))"
     else
-      echo "Job '$JOB_NAME' state: $(cat "$(job_state_file "$JOB_NAME")" 2>/dev/null || echo UNKNOWN). Check 'ghostdesk logs --job $JOB_NAME --recent'."
+      echo "Job '$JOB_NAME' state: $(cat "$(job_state_file "$JOB_NAME")" 2>/dev/null || echo UNKNOWN). Check 'ghostdesk -m $MONITOR_ID logs --job $JOB_NAME --recent'."
     fi
     ;;
 
   jobs)
-    echo "== GhostDesk Separate Monitor Jobs =="
+    echo "== GhostDesk Monitor $MONITOR_ID Jobs ($MONITOR_NAME) =="
     found=0
     for cf in "$JOBS_DIR"/*.cmd(N); do
       found=1
@@ -920,18 +1944,22 @@ EOF_DENV
       fi
       printf "  %-14s %-20s %s\n" "[$jn]" "${st}${pid_str}" "$(cat "$cf" 2>/dev/null)"
     done
-    [ "$found" -eq 0 ] && echo "  (No jobs configured yet. Try: ghostdesk start --job demo \"python3 /Users/Shared/ghostdesk/heartbeat_worker.py\")"
+    [ "$found" -eq 0 ] && echo "  (No jobs configured yet. Try: ghostdesk -m $MONITOR_ID set-cmd --job demo \"python3 /Users/Shared/ghostdesk/examples/heartbeat_worker.py\")"
     ;;
 
   status)
     shift 2>/dev/null || true
     JSON_MODE=0
-    [ "$1" = "--json" ] && JSON_MODE=1
-    [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
+    [ "${1:-}" = "--json" ] && JSON_MODE=1
+    VD_WIDTH=1920
+    VD_HEIGHT=1080
+    VD_REFRESH=60
+    VD_HIDPI=0
+    load_display_env
     if [ -s "$DISPLAY_STATE" ]; then
       DISPLAY_TEXT="$(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null)"
     else
-      DISPLAY_TEXT="Configured ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} (offline)"
+      DISPLAY_TEXT="Configured ${VD_WIDTH}x${VD_HEIGHT} (offline)"
     fi
     ONLINE=false
     runner_alive && ONLINE=true
@@ -940,6 +1968,25 @@ EOF_DENV
     SLEEP_UP=false
     caffeinate_alive && SLEEP_UP=true
     VIEWER_STR="$(viewer_status)"
+    RES_LABEL="${VD_WIDTH}x${VD_HEIGHT}"
+    [ "${VD_HIDPI:-0}" = "1" ] && RES_LABEL="${RES_LABEL} HiDPI"
+    LIVE_GIB="0.00"
+    RESERVED_GIB="0.00"
+    if [ -n "$PYTHON_BIN" ] && [ -f "$RAM_GUARD" ]; then
+      ram_json="$("$PYTHON_BIN" "$RAM_GUARD" monitor "$MONITOR_ID" --json --global-dir "$GLOBAL_DIR" 2>/dev/null)"
+      if [ -n "$ram_json" ]; then
+        ram_info="$(printf '%s' "$ram_json" | "$PYTHON_BIN" -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    print("%.2f|%.2f" % (float(d.get("live_gib") or 0), float(d.get("reserved_gib") or 0)))
+except Exception:
+    print("0.00|0.00")' 2>/dev/null)"
+        if [ -n "$ram_info" ]; then
+          LIVE_GIB="${ram_info%%|*}"
+          RESERVED_GIB="${ram_info##*|}"
+        fi
+      fi
+    fi
     if [ "$JSON_MODE" -eq 1 ]; then
       JOBS_JSON=""
       for cf in "$JOBS_DIR"/*.cmd(N); do
@@ -950,20 +1997,23 @@ EOF_DENV
         entry="{\"name\":\"$(json_escape "$jn")\",\"state\":\"$(json_escape "$st")\",\"pid\":\"$(json_escape "$jpid")\",\"command\":\"$(json_escape "$jcmd")\"}"
         JOBS_JSON="${JOBS_JSON:+$JOBS_JSON,}$entry"
       done
-      printf '{"session":"%s","label":"%s","user":"%s","number":%s,"mode":"%s","online":%s,"viewer":"%s","tunnel":%s,"sleep_guard":%s,"display":"%s","workspace":"%s","tunnel_port":%s,"jobs":[%s]}\n' \
-        "$(json_escape "$SESSION_NAME")" "$(json_escape "$SESSION_LABEL")" "$(json_escape "$BG_USER")" "${SESSION_NUMBER:-1}" \
-        "$SESSION_MODE" "$ONLINE" "$(json_escape "$VIEWER_STR")" "$TUNNEL_UP" "$SLEEP_UP" \
-        "$(json_escape "$DISPLAY_TEXT")" "$(json_escape "$WORKSPACE_DIR")" "${TUNNEL_PORT:-5901}" "$JOBS_JSON"
+      printf '{"id":%s,"monitor":%s,"key":"%s","name":"%s","label":"%s","session":"%s","user":"%s","number":%s,"mode":"virtual","readonly":false,"online":%s,"viewer":"%s","tunnel":%s,"sleep_guard":%s,"display":"%s","resolution":"%s","profile":"%s","live_gib":%s,"reserved_gib":%s,"workspace":"%s","tunnel_port":%s,"jobs":[%s]}\n' \
+        "$MONITOR_ID" "$MONITOR_ID" "$(json_escape "$MONITOR_KEY")" "$(json_escape "$MONITOR_NAME")" "$(json_escape "$MONITOR_LABEL")" "$(json_escape "$MONITOR_KEY")" "$(json_escape "$BG_USER")" "$MONITOR_ID" \
+        "$ONLINE" "$(json_escape "$VIEWER_STR")" "$TUNNEL_UP" "$SLEEP_UP" \
+        "$(json_escape "$DISPLAY_TEXT")" "$(json_escape "$RES_LABEL")" "$(json_escape "$MONITOR_PROFILE")" "$LIVE_GIB" "$RESERVED_GIB" "$(json_escape "$WORKSPACE_DIR")" "${TUNNEL_PORT:-5901}" "$JOBS_JSON"
       exit 0
     fi
-    echo "Session:           $SESSION_NAME ($SESSION_LABEL)"
+    echo "Monitor:           $MONITOR_ID ($MONITOR_NAME)"
+    echo "Monitor Profile:   $MONITOR_PROFILE | $RES_LABEL"
     echo "Isolated Account:  $BG_USER"
     echo "Separate Monitor:  $DISPLAY_TEXT"
-    runner_alive && echo "Aqua Daemon:       ACTIVE (100% isolated cursor, focus & clipboard)" || echo "Aqua Daemon:       INACTIVE (run 'ghostdesk --session $SESSION_NAME boot')"
+    runner_alive && echo "Aqua Daemon:       ACTIVE (100% isolated cursor, focus & clipboard)" || echo "Aqua Daemon:       INACTIVE (run 'ghostdesk -m $MONITOR_ID boot') — if sign-in succeeded, macOS may have reached its GUI session limit; stop another monitor with 'ghostdesk -m <ID> shutdown'"
     echo "Shared Workspace:  $WORKSPACE_DIR"
     echo "Viewer Window:     $VIEWER_STR"
     lsof -iTCP:${TUNNEL_PORT} -sTCP:LISTEN >/dev/null 2>&1 && echo "Loopback Tunnel:   RUNNING (127.0.0.1:${TUNNEL_PORT} -> 5900)" || echo "Loopback Tunnel:   STOPPED"
-    caffeinate_alive && echo "Sleep Guard:       RUNNING (caffeinate PID $(cat "$CAFF_PID_FILE"))" || echo "Sleep Guard:       STOPPED"
+    caffeinate_alive && echo "Sleep Guard:       RUNNING (caffeinate PID $(cat "$CAFF_PID_FILE" 2>/dev/null))" || echo "Sleep Guard:       STOPPED"
+    echo "RAM (Actual Live): $LIVE_GIB GiB"
+    echo "RAM (Reserved):    $RESERVED_GIB GiB"
     echo "Jobs:"
     has_jobs=0
     for cf in "$JOBS_DIR"/*.cmd(N); do
@@ -999,53 +2049,16 @@ EOF_DENV
         else
           : > "$LFILE"
         fi
-        echo "Cleared logs for job '$JOB_NAME'."
+        echo "Cleared logs for job '$JOB_NAME' on monitor $MONITOR_ID."
         ;;
       recent)
         tail -n 50 "$LFILE"
         ;;
       follow)
-        echo "== Streaming job '$JOB_NAME' ($LFILE) — Ctrl+C exits viewer without stopping job =="
+        echo "== Streaming job '$JOB_NAME' (monitor $MONITOR_ID: $LFILE) — Ctrl+C exits viewer without stopping job =="
         tail -n 50 -f "$LFILE"
         ;;
     esac
-    ;;
-
-  doctor)
-    echo "== GhostDesk Session & Isolation Diagnostics =="
-    echo "Session:            $SESSION_NAME ($SESSION_LABEL) | user=$BG_USER | tunnel port=$TUNNEL_PORT"
-    id "$BG_USER" >/dev/null 2>&1 && echo "[OK]   Isolated macOS user '$BG_USER' exists" || echo "[FAIL] User '$BG_USER' missing (re-run ./install.sh)"
-    [ -x "$GLOBAL_DIR/runner.sh" ] && echo "[OK]   Aqua multi-job daemon '$GLOBAL_DIR/runner.sh' installed" || echo "[FAIL] '$GLOBAL_DIR/runner.sh' missing"
-    if [ -x "$VDISPLAY_BIN" ]; then
-      echo "[OK]   Native CGVirtualDisplay binary compiled ($VDISPLAY_BIN)"
-      echo "       Primary monitor(s): $("$VDISPLAY_BIN" --info 2>/dev/null | head -n 1)"
-    else
-      echo "[INFO] Native vdisplay binary not compiled (Xcode CLT absent); using macOS built-in session virtual display"
-    fi
-    nc -z localhost 22 >/dev/null 2>&1 && echo "[OK]   Remote Login (SSH port 22) is ON" || echo "[FAIL] Remote Login (SSH port 22) is OFF"
-    nc -z localhost 5900 >/dev/null 2>&1 && echo "[OK]   Screen Sharing (port 5900) is ON" || echo "[FAIL] Screen Sharing (port 5900) is OFF"
-    if [ -f "$KEY_PATH" ] && ssh -i "$KEY_PATH" -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost true >/dev/null 2>&1; then
-      echo "[OK]   Passwordless loopback SSH verified"
-    else
-      echo "[FAIL] Passwordless loopback SSH failed (check Remote Login & ~/.ssh/authorized_keys)"
-    fi
-    if [ "$(defaults read com.apple.ScreenSharing NSAppSleepDisabled 2>/dev/null)" = "1" ]; then
-      echo "[OK]   App Nap disabled for background display link"
-    else
-      echo "[WARN] App Nap flag not yet set on ScreenSharing (auto-set on 'ghostdesk boot')"
-    fi
-    HOME_MODE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 'unknown')"
-    if [ "$HOME_MODE" = "700" ]; then
-      echo "[OK]   Primary home folder locked to 700 (isolated users cannot read it)"
-    else
-      echo "[WARN] Primary home folder mode is $HOME_MODE; run 'chmod 700 ~' to block isolated sessions from reading it"
-    fi
-    if runner_alive; then
-      DISP_NOW="$(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || true)"
-      echo "[OK]   Separate monitor Aqua session is ACTIVE (${DISP_NOW:-active})"
-    else
-      echo "[WARN] Separate monitor Aqua session INACTIVE (run 'ghostdesk --session $SESSION_NAME boot' and sign into '$BG_USER')"
-    fi
     ;;
 
   shutdown)
@@ -1053,12 +2066,27 @@ EOF_DENV
       enqueue_request "stop-all"
       sleep 0.8
     fi
-    pkill -u "$(id -un)" -f "ssh .*${TUNNEL_PORT}:localhost:5900" 2>/dev/null || true
+    pkill -u "$LOGIN_USER" -f "ssh .*${TUNNEL_PORT}:localhost:5900" 2>/dev/null || true
     if [ -f "$CAFF_PID_FILE" ]; then
-      kill "$(cat "$CAFF_PID_FILE")" 2>/dev/null || true
+      kill "$(cat "$CAFF_PID_FILE" 2>/dev/null)" 2>/dev/null || true
       rm -f "$CAFF_PID_FILE"
     fi
-    echo "Stopped jobs, tunnel and sleep guard for session '$SESSION_NAME'. Other sessions keep running; use 'ghostdesk shutdown-all' to stop everything."
+    if id "$BG_USER" >/dev/null 2>&1 && [ "$BG_USER" != "$LOGIN_USER" ]; then
+      local lc=""
+      lc="$(command -v launchctl 2>/dev/null || true)"
+      [ -z "$lc" ] && [ -x /bin/launchctl ] && lc=/bin/launchctl
+      local uid_num="$(id -u "$BG_USER")"
+      if [ -n "$lc" ]; then
+        priv "$lc" bootout "gui/$uid_num/com.ghostdesk.runner" >/dev/null 2>&1 || true
+        if aqua_session_present; then
+          priv "$lc" bootout "gui/$uid_num" >/dev/null 2>&1 || true
+        fi
+      fi
+      if runner_alive; then
+        priv pkill -u "$BG_USER" -f "runner.sh m${MONITOR_ID}" >/dev/null 2>&1 || true
+      fi
+    fi
+    echo "Stopped jobs, tunnel, sleep guard and Aqua session for Monitor $MONITOR_ID ('$MONITOR_NAME'). Other monitors keep running; Monitor 0 was never touched."
     ;;
 
   version|--version|-v)

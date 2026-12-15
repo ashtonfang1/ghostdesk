@@ -1,56 +1,104 @@
-# GhostDesk: Architectural Context & Full Second-Monitor Isolation
+# GhostDesk Architecture & Context (v4.0.0)
 
-This document details why standard virtual monitor tools on macOS still interfere with your primary workspace, and how GhostDesk creates a **genuinely separate second monitor and desktop environment** capable of running multi-process browser, coding, demo-recording, and GUI automation pipelines autonomously.
+GhostDesk turns one Mac into a manager for an unbounded set of isolated virtual monitors, bounded only by live RAM. This document explains the model, the isolation mechanics, the RAM telemetry and gate, and the web app.
 
----
+## 1. Why separate Aqua sessions
 
-## 1. Why Same-Session Virtual Monitors Interfere With Your Work
+A virtual display created inside your own login session shares the cursor, keyboard focus, window grid, Dock, Cmd+Tab switcher, clipboard and browser profiles with your work. GhostDesk avoids this by running each virtual monitor as a separate macOS user in its own Aqua `WindowServer` session, with a `CGVirtualDisplay` attached inside that session. Screen Sharing reaches it over localhost, so mouse/keys/windows inside a monitor never reach Monitor 0 or another monitor.
 
-Tools that instantiate `CGVirtualDisplay` inside your active login session (DeskPad, BetterDisplay) or physical HDMI dummy plugs attach a second monitor to your **current `WindowServer` session**:
+## 2. Monitor 0 — Original Session (Host Console)
 
-1. **Continuous Screen Edges (Cursor Bleed & Lost Windows):**
-   macOS places every display in your login session onto one shared 2D coordinate grid. Your mouse cursor crosses over into the hidden monitor when moving near screen edges, and new windows or system dialogs frequently open on the unseen display.
-2. **Single Cursor & Single Keyboard Focus:**
-   A single macOS Aqua session has exactly one HID pointer and one key-focused window. Any automation that clicks, drags, types, or activates a window steals focus from your IDE, terminal, or browser.
-3. **Browser Profile Collisions:**
-   Launching Chrome or Safari for automation inside your primary account collides with your already-open browser process, merges windows into your active `Cmd + Tab` switcher, or locks the user profile SQLite database.
-4. **Shared Clipboard & Zero Filesystem Sandboxing:**
-   Copy/paste operations inside an agent overwrite your personal clipboard, and scripts have unrestricted access to your private `~/Documents` and credentials.
+Monitor 0 represents your primary physical login session. It is **read-only and protected**:
 
----
+- Console owner from `stat -f "%Su" /dev/console` (fallback `id -un`), plus UID.
+- Display list from `/Users/Shared/ghostdesk/bin/vdisplay --info`, falling back to a `system_profiler SPDisplaysDataType` summary.
+- Live RSS = sum of `ps -axo uid=,rss=` for the console user's UID.
+- Status string: `ACTIVE (Original Session — Protected)`.
+- Every mutating command targeting `-m 0` exits `1` with a protection notice.
 
-## 2. How GhostDesk Achieves Complete Second-Monitor Separation
+## 3. Virtual monitors `1..N` — unbounded IDs
 
-GhostDesk combines macOS's concurrent multi-user Aqua architecture with an in-session `CGVirtualDisplay` monitor and an atomic multi-job CLI bridge:
+IDs auto-increment with no fixed cap in code (`next_monitor_id` finds the highest existing `m<ID>` + 1; removed IDs are reused only if they were the highest). Each monitor `m<ID>` has:
 
-### A. Disjoint `WindowServer` Sessions & Virtual Framebuffers (`127.0.0.1:5901 -> 5900`, `5902 -> 5900`)
-macOS supports concurrent graphical Aqua sessions across separate local user accounts. GhostDesk creates two by default: Session 1 `general` (user `ghostdesk`, port `5901`) and Session 2 `hackathontools` (user `ghostdesk2`, port `5902`). By tunneling each loopback port over a passwordless `ed25519` SSH key and connecting in **"Log in as yourself"** mode, macOS keeps an off-console GPU-backed desktop active for each isolated account while your physical display remains 100% dedicated to your primary user. Each session has its own LaunchAgent (`com.ghostdesk.runner.general`, `com.ghostdesk.runner.hackathontools`) running `runner.sh <session>`, its own queue, jobs, workspace, display state, and environment file under `/Users/Shared/ghostdesk/sessions/<name>/`.
+| Item | Location / mechanism |
+| :--- | :--- |
+| State folder | `/Users/Shared/ghostdesk/monitors/m<ID>/` (host-owned, mode `1700` sticky; monitor user gets read-only ACL on `monitor.env`/`display.env` and read-write ACL only on `workspace/`, `jobs/`, `queue/` and runtime state files; `login_password` is host-only mode `600`) |
+| Identity | `monitor.env`: `MONITOR_ID`, `NAME`, `LABEL`, `BG_USER=ghostdesk<ID>`, `TUNNEL_PORT`, `PROFILE`, `CREATED_AT` |
+| Local account | `ghostdesk<ID>` created with `sudo sysadminctl -addUser`; password in `login_password` (mode `600`); added to `com.apple.access_ssh` and `com.apple.access_screensharing` via `dseditgroup` when those groups exist |
+| LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` (`LimitLoadToSessionType = Aqua`, `RunAtLoad`), running `/Users/Shared/ghostdesk/runner.sh m<ID>` |
+| Tunnel | Loopback forward `127.0.0.1:<TUNNEL_PORT> -> 127.0.0.1:5900`, port probed from `5900 + ID` upward if occupied |
+| Viewer | `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"` — one independent client per monitor |
+| Virtual display | `vdisplay --serial <ID>` inside the Aqua session; geometry in `display.env` (`VD_WIDTH`, `VD_HEIGHT`, `VD_REFRESH`, `VD_HIDPI`), runtime state in `display_state` |
+| Runner | `runner.sh m<ID>` writes `runner.pid`, exports `GHOSTDESK_MONITOR`, and serves `queue/`, `jobs/`, `workspace/`, clipboard, peek/record |
+| Default monitor | `/Users/Shared/ghostdesk/default_monitor` (set by `ghostdesk use`) |
 
-### B. Dedicated In-Session `CGVirtualDisplay` (`src/vdisplay.m`)
-Inside `ghostdesk`'s Aqua session, `runner.sh` launches `vdisplay`, an Objective-C binary that provisions a configurable virtual monitor (`1920x1080`, `2560x1440`, `3840x2160`, `3440x1440`, optional HiDPI) via dynamic Objective-C runtime lookup (`NSClassFromString`).
-- Running `vdisplay --info` in your primary session vs `ghostdesk exec "/Users/Shared/ghostdesk/bin/vdisplay --info"` confirms completely disjoint `CGDirectDisplayID` spaces: zero shared edges, zero cursor bleed.
-- Hot-swapping resolutions via `ghostdesk resolution 1440p` resizes the isolated monitor without flickering your physical screen.
+`src/vdisplay.m` queries the active display count dynamically (`CGGetActiveDisplayList(0, NULL, &count)`), clamps sizes to 7680×4320, accepts `--serial`, `--info`, `--hidpi`, and writes state to the monitor folder. There is no 1-monitor or 4-monitor cap anywhere.
 
-### C. Invisible Operation, Headless Snapshots & Video Capture
-- **`ghostdesk hide` + `NSAppSleepDisabled`:** Hides the viewer application process (`visible = false`) rather than minimizing to the Dock, while disabling App Nap and the screensaver inside the isolated session so WebGL/Metal apps, local dev previews, and UI macros render at full 60 FPS with zero windows on your desktop.
-- **`ghostdesk peek` & `ghostdesk record`:** Triggers `/usr/sbin/screencapture -x` (PNG) or `/usr/sbin/screencapture -x -V <sec>` (`.mov` video) *inside* the isolated Aqua session—ideal for capturing live hackathon product demo videos and visual agent checkpoints headlessly.
+### Naming
 
-### D. Unix Permission Boundary
-Every job, browser, and agent runs as the isolated macOS user for its session (`ghostdesk` or `ghostdesk2`), never as your primary login. `install.sh` locks your primary home folder to `chmod 700` (and `uninstall.sh` restores the mode recorded in `install_meta.env`), so the isolated accounts cannot read your personal files. Each session folder (`/Users/Shared/ghostdesk/sessions/<name>/`) is owned by you, mode `700`, with an inheritable ACL granting access only to that session's user (plus you). The two sessions therefore cannot read each other's jobs, logs, env, workspace, or clipboard. If macOS refuses the ACL, the installer prints a note and falls back to shared folder permissions so the session still works. Files cross into a session's workspace only through `ghostdesk push` and `ghostdesk pull`. The isolated accounts are standard users, not admins.
+- `monitor create --name "<label>"` or `monitor rename <ID> "<new name>"` update `NAME` and `LABEL` in `monitor.env`. Names are trimmed, spaces collapsed, clipped to 48 characters, and stripped of control characters and `< > & " ' \` $ / \` in both the CLI and the web server.
+- `-m` / `--monitor` resolves ID, `m<ID>`, or name (case-insensitive, also matches the account name). A name may be reused only if unique for the chosen monitor; commands prefer an exact ID match.
+- `ghostdesk monitors --json` exposes `name`, `label`, `id`, `default`, `online`, `live_gib`, `reserved_gib`, and display/job details for scripts and the web app.
 
-### E. Multi-Job Aqua Supervisor, Env Forwarding & Explicit Bridges
-Real-world workflows (such as building, serving, testing, recording, and submitting a full-stack hackathon project) require multiple concurrent processes inside the separate monitor:
-- **Queue-based IPC (`/Users/Shared/ghostdesk/sessions/<name>/queue/*.req`):** Every CLI call atomically writes a unique `.req` file consumed in order by that session's `runner.sh`, preventing race conditions when launching concurrent jobs (`--job server`, `--job agent`, `--job macro`).
-- **Environment Injection (`worker.env`):** macOS `LaunchAgent` daemons do not inherit your primary shell's exported tokens. `ghostdesk env` manages the active session's `worker.env`, automatically sourced into every job and `exec` subshell.
-- **Explicit File & Clipboard Bridges (`push`/`pull`, `clip-set`/`clip-get`):** Files and clipboards stay isolated by default, with explicit one-line CLI commands when you choose to transfer assets across the boundary.
+## 4. Live RAM telemetry (`scripts/ram_guard.py`)
 
----
+Pure standard-library Python 3, invoked by the CLI and the web server. Subcommands: `status`, `monitor0`, `monitor <ID>`, `plan`, all with `--json`.
 
-### F. Read-Only Session Switcher UI
-`ui/session_ui_server.py` (Python 3 standard library only) serves the dashboard on `127.0.0.1:4780`; `src/sessionui.m` wraps it in a native `WKWebView` app (`~/Applications/GhostDesk Sessions.app`), with a browser launcher fallback when no compiler is available. The server writes a per-run access token to `~/.ghostdesk_ui_token_<port>` (mode `600`); the dashboard page, `/api/sessions`, preview images, and `POST` actions all require that token, so other local accounts cannot read session status/previews or trigger actions. The app and `ghostdesk ui` open the private `?token=...` link. The dashboard lists sessions from `/Users/Shared/ghostdesk/sessions/*/session.env`, reads status through `ghostdesk --session <name> status --json`, and builds previews only with `ghostdesk --session <name> peek` (request-scoped files, so UI previews never collide with a manual `ghostdesk peek`). Previews refresh only while a visible dashboard window is polling `/api/sessions`: the selected session every ~2 seconds, the other session every ~6 seconds, and polling pauses while the tab/window is hidden. Clicking cards is local UI state only; the three buttons map to fixed CLI subcommands (`view`, `hide`, `use`) and the server never runs arbitrary shell commands or changes a session while browsing. The interface is picture-first: large live-preview cards with avatars and fallback illustrations from `ui/assets/` (also used for the app icon), a compact action dock, and technical details tucked under **More info**. `ui/session_ui_server.py` serves only whitelisted static files plus those images from `ui/assets/`; other file names return 404.
+- **Total RAM:** `sysctl -n hw.memsize` → GiB (`1024^3` bytes).
+- **Page size:** `sysctl -n hw.pagesize` read dynamically (16384 Apple Silicon, 4096 Intel).
+- **Used:** `vm_stat` pages: `(Pages active − Pages purgeable + Pages wired down + Pages occupied by compressor) × pagesize`.
+- **Available:** `Total − Used`.
+- **Pressure:** `sysctl -n kern.memorystatus_vm_pressure_level` → `1` NORMAL, `2` WARN, `4` CRITICAL; swap from `sysctl -n vm.swapusage`.
+- **Per-monitor live RSS:** `ps -axo uid=,rss=` summed per `ghostdesk<ID>` UID. Shown as *Live* beside the *Reserved* budget.
+- **Monitor 0 RSS:** same method for the console user's UID.
+- On Linux dev hosts, `/proc/meminfo` is the fallback; telemetry commands are resolved through `PATH`, so fake binaries can simulate any Mac.
 
-## 3. Shared Kernel Network Note (Localhost Ports)
+## 5. RAM budget & strict gate
 
-Because both macOS sessions share the Darwin kernel network stack (`lo0` / `127.0.0.1`), TCP ports bound on `localhost` are reachable across sessions:
-- **Advantage:** If a web app starts on port `4173` inside GhostDesk, it has full internet access and can also be inspected at `http://localhost:4173` if desired.
-- **Best Practice:** Avoid hardcoding port `3000` or `5173` on GhostDesk if you simultaneously run dev servers on those ports in your primary profile. Use `4100+` or dynamic free-port selection (built automatically into `examples/hackathon_autopilot/autopilot.py`).
+For a requested monitor (width × height, HiDPI flag, profile):
+
+1. Base isolated Aqua session: **1.15 GiB**.
+2. Framebuffer + Metal compositing surfaces: `w × h × (4 if hidpi else 1) × 4 bytes × 4 surfaces` → GiB.
+3. RFB encoder overhead: **0.12 GiB**.
+4. Workload profile: `light` **+0.65**, `standard` **+1.45**, `heavy` **+2.75** GiB.
+
+Resulting examples: 1080p light ≈ 1.95 GiB, 1080p standard ≈ 2.75 GiB, 1080p heavy ≈ 4.05 GiB, 1440p standard ≈ 3.11 GiB, 4K HiDPI heavy ≈ 4.51 GiB.
+
+Safety calculation:
+
+- **Host Safety Reserve:** `2.00 GiB` for the kernel and Monitor 0.
+- **Pending baseline:** for online monitors, `Σ max(0, reserved − live)` (monitors that have not reached their minimum footprint yet).
+- **Safe Allocatable:** `max(0, Available − 2.00 − Pending baseline)`.
+- **Max additional monitors fit now:** `floor(Safe Allocatable / Needed)`.
+
+The plan/create/boot summary block prints `Host Total Specs`, `Monitor 0 (Original Session)`, `Active Virtual Monitors`, `Host Safety Reserve`, `Safe Available RAM`, `RAM Needed for Monitor <ID>`, `Max Additional Monitors Fit Right Now`, and on refusal an explicit explanation of the shortfall or pressure block.
+
+**Hard refusal, no bypass:** create or offline boot exits `1` when `Needed > Safe Allocatable + tolerance` or `pressure_level >= 2`. There is no `--force` flag. `monitor plan` also exits `1` on refusal so scripts can branch on it.
+
+Monitor 0 is never counted as pending or removable; its live RSS is part of the host used RAM, and its reserve is the fixed 2.00 GiB safety layer.
+
+## 6. Boot flow & session-limit diagnostic
+
+Offline `ghostdesk -m <ID> boot`:
+
+1. Run the RAM gate for that monitor's stored config (`exclude_pending_id=<ID>`). On refusal: exit `1`, nothing changes.
+2. Ensure the LaunchAgent is loaded (`launchctl bootstrap gui/<uid>` / `asuser`) and the monitor's SSH tunnel is up.
+3. Signal/wait for `runner.sh m<ID>` to start `vdisplay` and write `display_state`.
+4. Open an independent Screen Sharing viewer (hidden with `--hide`).
+5. Wait up to ~24 s for `runner.pid` and display state. If the monitor user's Dock/Finder never appears (macOS concurrent GUI login ceiling or not yet signed in), print a session-limit diagnostic and exit `1`: the monitor stays offline, check `log show` / `ghostdesk doctor`, stop an idle monitor or reboot, instead of hanging.
+
+`shutdown` reverses this: stops jobs, kills the viewer link and tunnel, boots out the LaunchAgent, and boots out the user's Aqua session, freeing live RAM so `Safe Available` grows again.
+
+## 7. Web app (`ui/session_ui_server.py`)
+
+- Python 3 `ThreadingHTTPServer` on `127.0.0.1:4780` (configurable), with a per-run token written to `~/.ghostdesk_ui_token_<port>` (mode `600`).
+- Unauthorized requests get a 403 JSON error or the token-gate page. The dashboard, `/api/state` (alias `/api/sessions`), previews `/api/monitors/<id>/preview` (alias sessions), and action/create endpoints all require the token.
+- `GET /api/state` returns host RAM, Monitor 0 info, every monitor with name/label/profile/display/live/reserved/online/default/jobs and preview URLs.
+- `POST /api/monitors/<id>/action` supports `view`, `hide`, `use`, `boot`, `shutdown`, `rename`, `remove`; Monitor 0 returns **HTTP 403**.
+- `POST /api/monitors` supports `action: plan|create` (resolution, hidpi, profile, name), calling `ghostdesk monitor plan/create`. On macOS creation runs elevated via `osascript … with administrator privileges` (non-interactive), since `sysadminctl`/`launchctl` need admin rights. The UI disables **Create** when the plan refuses.
+- `GHOSTDESK_BIN` overrides the CLI path for tests/mock demos.
+- Front end (`index.html`, `app.js`, `style.css`): dark room-card dashboard with host card (Monitor 0, protected), virtual monitor cards with previews and RAM, Add monitor card, bottom action dock for the selected monitor (Start/Open, Hide, Make default, Stop, Remove), *More info* drawer with rename + jobs + details, Add monitor modal with live plan output, keyboard shortcuts `0-9`/arrows, responsive to mobile widths.
+
+## 8. Installer changes
+
+`install.sh` installs the runtime (`bin/ghostdesk`, `scripts/runner.sh`, `scripts/ram_guard.py`, `ui/`), compiles `src/vdisplay.m` and the native app wrapper when `clang` exists, creates the SSH tunnel key, secures the primary home (`chmod 700`), retires legacy `com.ghostdesk.session.*` LaunchAgents while migrating best-effort workspace/worker.env into `monitors/m1/`, and creates Monitor 1 through the RAM-gated CLI. `uninstall.sh` stops every `monitors/m*/monitor.env` monitor (and legacy sessions), removes LaunchAgents and runtime files, and keeps macOS users unless asked; Monitor 0 is never touched.

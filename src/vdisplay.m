@@ -47,13 +47,29 @@ static void writeStateFile(NSString *path, NSString *content) {
 }
 
 static int printActiveDisplays(void) {
-    uint32_t maxDisplays = 16;
-    CGDirectDisplayID activeDisplays[16];
+    // Query the display count first so any number of physical/virtual displays
+    // is reported (no fixed array cap).
     uint32_t displayCount = 0;
-    CGError err = CGGetActiveDisplayList(maxDisplays, activeDisplays, &displayCount);
-    if (err != kCGErrorSuccess) {
-        printf("CGGetActiveDisplayList failed (error=%d) — process may not be inside an active Aqua GUI session.\n", (int)err);
+    CGError countErr = CGGetActiveDisplayList(0, NULL, &displayCount);
+    if (countErr != kCGErrorSuccess) {
+        printf("CGGetActiveDisplayList failed (error=%d) — process may not be inside an active Aqua GUI session.\n", (int)countErr);
         return 1;
+    }
+    CGDirectDisplayID *activeDisplays = NULL;
+    if (displayCount > 0) {
+        activeDisplays = (CGDirectDisplayID *)calloc(displayCount, sizeof(CGDirectDisplayID));
+        if (!activeDisplays) {
+            printf("Could not allocate display list for %u displays.\n", displayCount);
+            return 1;
+        }
+        uint32_t listed = displayCount;
+        CGError err = CGGetActiveDisplayList(displayCount, activeDisplays, &listed);
+        if (err != kCGErrorSuccess) {
+            printf("CGGetActiveDisplayList failed (error=%d) — process may not be inside an active Aqua GUI session.\n", (int)err);
+            free(activeDisplays);
+            return 1;
+        }
+        displayCount = listed;
     }
     printf("Active displays in current Aqua session: %u\n", displayCount);
     for (uint32_t i = 0; i < displayCount; i++) {
@@ -67,6 +83,7 @@ static int printActiveDisplays(void) {
                bounds.size.width, bounds.size.height,
                bounds.origin.x, bounds.origin.y, pw, ph);
     }
+    free(activeDisplays);
     return 0;
 }
 
@@ -78,7 +95,8 @@ int main(int argc, const char * argv[]) {
         unsigned int hiDPI = 0;
         BOOL infoOnly = NO;
         NSString *name = @"GhostDesk Monitor";
-        NSString *stateFile = @"/Users/Shared/ghostdesk/display_state";
+        NSString *stateFile = @"/Users/Shared/ghostdesk/monitors/m1/display_state";
+        unsigned int serialNum = 0x0002;
 
         for (int i = 1; i < argc; i++) {
             NSString *arg = [NSString stringWithUTF8String:argv[i]];
@@ -98,6 +116,9 @@ int main(int argc, const char * argv[]) {
                 name = [NSString stringWithUTF8String:argv[++i]];
             } else if ([arg isEqualToString:@"--state-file"] && i + 1 < argc) {
                 stateFile = [NSString stringWithUTF8String:argv[++i]];
+            } else if ([arg isEqualToString:@"--serial"] && i + 1 < argc) {
+                serialNum = (unsigned int)strtoul(argv[++i], NULL, 10);
+                if (serialNum == 0) serialNum = 0x0002;
             }
         }
 
@@ -107,8 +128,8 @@ int main(int argc, const char * argv[]) {
 
         if (width < 640) width = 640;
         if (height < 480) height = 480;
-        if (width > 3840) width = 3840;
-        if (height > 2160) height = 2160;
+        if (width > 7680) width = 7680;
+        if (height > 4320) height = 4320;
         if (refresh < 30.0 || refresh > 120.0) refresh = 60.0;
 
         Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
@@ -145,7 +166,7 @@ int main(int argc, const char * argv[]) {
         [desc setSizeInMillimeters:mmSize];
         if ([desc respondsToSelector:@selector(setVendorID:)])  [desc setVendorID:0xEEEE];
         if ([desc respondsToSelector:@selector(setProductID:)]) [desc setProductID:0x4744];
-        if ([desc respondsToSelector:@selector(setSerialNum:)]) [desc setSerialNum:0x0002];
+        if ([desc respondsToSelector:@selector(setSerialNum:)]) [desc setSerialNum:serialNum];
 
         id modeAlloc = [modeCls alloc];
         if (![modeAlloc respondsToSelector:@selector(initWithWidth:height:refreshRate:)]) {

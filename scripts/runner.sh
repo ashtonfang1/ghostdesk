@@ -1,20 +1,36 @@
 #!/bin/zsh
 # GhostDesk Isolated Monitor Session Daemon (runner.sh)
-# Bound strictly to the background macOS user's Aqua GUI session via LaunchAgent.
+# Bound strictly to a background macOS user's Aqua GUI session via LaunchAgent.
+# Usage: runner.sh m<ID>   (legacy: runner.sh <session-name>, or no argument for old root layout)
 
 umask 000
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:$PATH"
 
-GLOBAL_DIR="/Users/Shared/ghostdesk"
-SESSION_NAME="${1:-}"
-if [ -n "$SESSION_NAME" ]; then
-  CTL_DIR="$GLOBAL_DIR/sessions/${SESSION_NAME//[^a-zA-Z0-9_-]/}"
-  if [ -f "$CTL_DIR/session.env" ]; then
-    source "$CTL_DIR/session.env" 2>/dev/null || true
+GLOBAL_DIR="${GHOSTDESK_GLOBAL_DIR:-/Users/Shared/ghostdesk}"
+MONITOR_KEY=""
+MONITOR_ID=""
+CTL_DIR=""
+
+if [ -n "${1:-}" ]; then
+  if [[ "$1" == m<-> ]]; then
+    MONITOR_KEY="$1"
+    MONITOR_ID="${MONITOR_KEY#m}"
+    CTL_DIR="$GLOBAL_DIR/monitors/$MONITOR_KEY"
+    if [ -f "$CTL_DIR/monitor.env" ]; then
+      source "$CTL_DIR/monitor.env" 2>/dev/null || true
+    fi
+  else
+    SESSION_NAME="${1//[^a-zA-Z0-9_-]/}"
+    CTL_DIR="$GLOBAL_DIR/sessions/$SESSION_NAME"
+    if [ -f "$CTL_DIR/session.env" ]; then
+      source "$CTL_DIR/session.env" 2>/dev/null || true
+    fi
+    MONITOR_KEY="$SESSION_NAME"
   fi
 else
   CTL_DIR="$GLOBAL_DIR"   # legacy single-session layout
 fi
+MONITOR_KEY="${MONITOR_KEY:-${CTL_DIR:t}}"
 JOBS_DIR="$CTL_DIR/jobs"
 WORKSPACE_DIR="$CTL_DIR/workspace"
 WORKER_ENV="$CTL_DIR/worker.env"
@@ -24,6 +40,7 @@ DISPLAY_ENV="$CTL_DIR/display.env"
 DISPLAY_STATE="$CTL_DIR/display_state"
 VDISPLAY_BIN="$GLOBAL_DIR/bin/vdisplay"
 VDISPLAY_PID_FILE="$CTL_DIR/vdisplay.pid"
+RUNNER_PID_FILE="$CTL_DIR/runner.pid"
 
 EXEC_OUT="$CTL_DIR/exec.out"
 EXEC_DONE="$CTL_DIR/exec.done"
@@ -40,6 +57,8 @@ DEFAULT_LOG_FILE="$CTL_DIR/task.log"
 DEFAULT_CMD_FILE="$CTL_DIR/task_cmd"
 
 mkdir -p "$CTL_DIR" "$JOBS_DIR" "$WORKSPACE_DIR" "$CMD_QUEUE_DIR"
+echo "$$" > "$RUNNER_PID_FILE" 2>/dev/null || true
+chmod 666 "$RUNNER_PID_FILE" 2>/dev/null || true
 
 defaults write NSGlobalDomain NSAppSleepDisabled -bool YES >/dev/null 2>&1 || true
 defaults -currentHost write com.apple.screensaver idleTime 0 >/dev/null 2>&1 || true
@@ -129,10 +148,14 @@ start_vdisplay() {
     stop_vdisplay
     local hidpi_flag="--no-hidpi"
     [ "$hidpi" = "1" ] && hidpi_flag="--hidpi"
-    "$VDISPLAY_BIN" --width "$width" --height "$height" --refresh "$refresh" "$hidpi_flag" --state-file "$DISPLAY_STATE" >> "$CTL_DIR/runner.log" 2>&1 &
+    local serial_arg=()
+    [[ "$MONITOR_ID" == <-> ]] && serial_arg=(--serial "$MONITOR_ID")
+    "$VDISPLAY_BIN" --width "$width" --height "$height" --refresh "$refresh" "$hidpi_flag" \
+      --name "GhostDesk Monitor ${MONITOR_ID:-$MONITOR_KEY}" \
+      "${serial_arg[@]}" --state-file "$DISPLAY_STATE" >> "$CTL_DIR/runner.log" 2>&1 &
     echo $! > "$VDISPLAY_PID_FILE"
   else
-    echo "SESSION_VIRTUAL_DISPLAY (built-in macOS virtual framebuffer)" > "$DISPLAY_STATE"
+    echo "SESSION_VIRTUAL_DISPLAY (built-in macOS virtual framebuffer; ${width}x${height}${hidpi:+ HiDPI=$hidpi})" > "$DISPLAY_STATE"
   fi
 }
 
@@ -189,7 +212,7 @@ start_job() {
     return
   fi
   if [ ! -s "$cfile" ]; then
-    echo "[ERROR] No command configured for job '$jname'. Run: ghostdesk set-cmd --job $jname \"<cmd>\"" >> "$lfile"
+    echo "[ERROR] No command configured for job '$jname'. Run: ghostdesk -m ${MONITOR_ID:-1} set-cmd --job $jname \"<cmd>\"" >> "$lfile"
     echo "STOPPED" > "$sfile"
     return
   fi
@@ -200,6 +223,7 @@ start_job() {
   (
     cd "$WORKSPACE_DIR" 2>/dev/null || true
     export GHOSTDESK_SESSION=1
+    export GHOSTDESK_MONITOR="${MONITOR_ID:-$MONITOR_KEY}"
     export GHOSTDESK_WORKSPACE="$WORKSPACE_DIR"
     export GHOSTDESK_JOB="$jname"
     if [ -f "$WORKER_ENV" ]; then
@@ -239,6 +263,7 @@ run_one_off_exec() {
     (
       cd "$WORKSPACE_DIR" 2>/dev/null || true
       export GHOSTDESK_SESSION=1
+      export GHOSTDESK_MONITOR="${MONITOR_ID:-$MONITOR_KEY}"
       export GHOSTDESK_WORKSPACE="$WORKSPACE_DIR"
       if [ -f "$WORKER_ENV" ]; then
         set -a
@@ -277,7 +302,7 @@ run_peek_capture() {
 
 run_video_record() {
   local secs="${1:-10}"
-  [[ "$secs" =~ ^[0-9]+$ ]] || secs=10
+  [[ "$secs" == <-> ]] || secs=10
   [ "$secs" -lt 1 ] && secs=1
   [ "$secs" -gt 600 ] && secs=600
   rm -f "$REC_DONE" "$REC_FILE"
@@ -353,7 +378,14 @@ reap_finished_jobs() {
   sync_default_mirrors
 }
 
-trap 'stop_all_jobs; stop_vdisplay; exit 0' INT TERM
+cleanup() {
+  stop_all_jobs
+  stop_vdisplay
+  rm -f "$RUNNER_PID_FILE" 2>/dev/null || true
+  exit 0
+}
+
+trap cleanup INT TERM
 
 start_vdisplay
 sync_default_mirrors

@@ -1,23 +1,20 @@
 #!/usr/bin/env python3
-"""GhostDesk Session Switcher UI server.
+"""GhostDesk web app server (multi-monitor manager).
 
-Serves a local dashboard that previews every isolated GhostDesk session
-(Session 1 = general / Whatever, Session 2 = hackathontools) and runs a small
-set of explicit actions against them.
+Serves a local dashboard that shows Monitor 0 (the host's original desktop,
+read-only and protected) and every virtual GhostDesk monitor 1..N with live
+preview screenshots, live RAM readings, names, and a RAM-gated "Add monitor"
+flow.
 
-Browsing the dashboard is read-only: it only reads session status and takes
-headless screenshots with `ghostdesk peek`. Nothing in a session is focused,
-typed into, stopped, or restarted while you browse. The only actions that
-touch a session are the explicit buttons in the app:
-  - Open screen     -> opens the Screen Sharing viewer for that session
-  - Hide screens    -> hides the Screen Sharing windows
-  - Make default    -> sets which session terminal commands use by default
+Browsing is read-only. Explicit buttons run these CLI actions:
+  - Start / Open screen / Hide screens / Make default / Stop / Rename / Remove
+  - Check RAM / Create monitor (strictly gated by ``ghostdesk monitor plan/create``;
+    there is no force option)
 
-The server binds 127.0.0.1 only and requires a per-run token for the dashboard,
+The server binds 127.0.0.1 and requires a per-run token for the dashboard,
 API reads, previews and actions. The token is written to a 0600 file in the
-primary user's home folder (`~/.ghostdesk_ui_token_<port>`) so the app and
-`ghostdesk ui` can open the dashboard, while other local accounts cannot read
-session data or run actions. Browsing never modifies a running session.
+primary user's home folder (``~/.ghostdesk_ui_token_<port>``), which the
+desktop app and ``ghostdesk ui`` read to open the private link.
 """
 
 from __future__ import annotations
@@ -28,6 +25,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -41,16 +39,21 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 APP_NAME = "ghostdesk-ui"
-VERSION = "3.3.0"
+VERSION = "4.0.0"
 DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 DEFAULT_PORT = 4780
 REFRESH_INTERVAL = 2.0
 PASSIVE_REFRESH_INTERVAL = 6.0
 MAX_BODY = 4096
 TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
+MAX_NAME_LEN = 48
+PROFILES = ("light", "standard", "heavy")
+RESOLUTION_PRESETS = ("1080p", "1440p", "4k", "ultrawide")
+HOST_LABEL = "Original Session — Host Console"
+HOST_STATUS = "ACTIVE (Original Session — Protected)"
 
 GATE_HTML = (
-    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>GhostDesk Sessions</title>"
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>GhostDesk</title>"
     "<meta name='viewport' content='width=device-width, initial-scale=1'>"
     "<style>body{margin:0;background:#080b13;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
     "display:flex;align-items:center;justify-content:center;height:100vh}"
@@ -60,7 +63,7 @@ GATE_HTML = (
     "h1{font-size:22px;margin:0 0 10px}p{color:#8b93a5;line-height:1.6;margin:0;font-size:14px}"
     "code{color:#c7d2fe;background:rgba(138,162,255,.12);padding:2px 6px;border-radius:6px}</style></head>"
     "<body><div class='box'><img src='/assets/ghost.png' alt=''>"
-    "<h1>GhostDesk Sessions is locked</h1>"
+    "<h1>GhostDesk is locked</h1>"
     "<p>Open <strong>GhostDesk Sessions.app</strong> or run <code>ghostdesk ui</code> "
     "to get your private link.</p></div></body></html>"
 )
@@ -70,8 +73,7 @@ CSP = (
     "connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'; form-action 'none'"
 )
 
-ENV_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 SAFE_ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 ASSET_MIME = {
     "app.js": "application/javascript; charset=utf-8",
@@ -88,7 +90,7 @@ IMAGE_MIME = {
 def parse_env_file(path: Path) -> dict:
     data: dict[str, str] = {}
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return data
     for line in text.splitlines():
@@ -103,6 +105,42 @@ def parse_env_file(path: Path) -> dict:
     return data
 
 
+def to_float(value, default=0.0) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def to_int(value, default=0) -> int:
+    try:
+        return int(str(value).strip(), 10)
+    except (TypeError, ValueError):
+        return default
+
+
+def clean_name(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    text = re.sub(r"[<>&\"'`$/\\]", "", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:MAX_NAME_LEN].strip()
+
+
+def clean_resolution(value) -> str | None:
+    v = str(value or "").strip().lower()
+    if v in RESOLUTION_PRESETS:
+        return v
+    m = re.fullmatch(r"(\d{2,4})x(\d{2,4})", v)
+    if not m:
+        return None
+    w, h = int(m.group(1)), int(m.group(2))
+    if 640 <= w <= 7680 and 480 <= h <= 4320:
+        return f"{w}x{h}"
+    return None
+
+
 def detect_mime(data: bytes) -> str:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "image/png"
@@ -114,11 +152,31 @@ def detect_mime(data: bytes) -> str:
     return "application/octet-stream"
 
 
-class SessionService:
+def parse_json_output(text: str) -> dict:
+    text = (text or "").strip()
+    if not text:
+        return {}
+    try:
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except json.JSONDecodeError:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        try:
+            data = json.loads(text[start:end + 1])
+            return data if isinstance(data, dict) else {}
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+class MonitorService:
     def __init__(self, global_dir: Path, cli_path: str | None = None,
                  refresh_interval: float = REFRESH_INTERVAL):
         self.global_dir = Path(global_dir)
-        self.sessions_dir = self.global_dir / "sessions"
+        self.monitors_dir = self.global_dir / "monitors"
         self.asset_dir = Path(__file__).resolve().parent
         self.refresh_interval = refresh_interval
         uid = getattr(os, "getuid", lambda: 0)()
@@ -128,7 +186,7 @@ class SessionService:
         self._lock = threading.Lock()
         self._preview_locks: dict[str, threading.Lock] = {}
         self._previews: dict[str, dict] = {}
-        self._status_cache: dict[str, tuple[float, dict]] = {}
+        self._status_cache: dict[int, tuple[float, dict]] = {}
         self._last_preview_refresh: dict[str, float] = {}
         self._last_refresh = 0.0
         self._refreshing = False
@@ -149,45 +207,78 @@ class SessionService:
                 return candidate
         return candidates[0] if candidates else "ghostdesk"
 
-    def default_session_name(self) -> str:
+    def _default_monitor_id(self, monitors: list[dict]) -> int:
+        raw = ""
         try:
-            raw = (self.global_dir / "default_session").read_text(encoding="utf-8").strip()
-            return raw.splitlines()[0].strip() if raw else ""
-        except OSError:
-            return ""
+            raw = (self.global_dir / "default_monitor").read_text(encoding="utf-8").strip().splitlines()[0].strip()
+        except (OSError, IndexError):
+            raw = ""
+        if raw:
+            key = raw[1:] if re.fullmatch(r"m\d+", raw) else raw
+            if key.isdigit():
+                wanted = int(key)
+                if any(m["id"] == wanted for m in monitors):
+                    return wanted
+            lowered = raw.lower()
+            for m in monitors:
+                if lowered in (m.get("name", "").lower(), m.get("label", "").lower(), m.get("user", "").lower()):
+                    return m["id"]
+        if monitors:
+            return min(m["id"] for m in monitors)
+        return 1
 
-    def discover_sessions(self) -> list[dict]:
+    def discover_monitors(self) -> list[dict]:
+        """Filesystem discovery (fast fallback and validation source)."""
         items: list[dict] = []
-        if not self.sessions_dir.is_dir():
+        if not self.monitors_dir.is_dir():
             return items
-        default_name = self.default_session_name()
-        for env_file in sorted(self.sessions_dir.glob("*/session.env")):
-            sid = env_file.parent.name
-            if not SAFE_ID_RE.match(sid):
+        for env_file in sorted(self.monitors_dir.glob("m*/monitor.env")):
+            m = re.fullmatch(r"m(\d+)", env_file.parent.name)
+            if not m:
+                continue
+            mid = int(m.group(1))
+            if mid < 1:
                 continue
             env = parse_env_file(env_file)
+            disp = parse_env_file(env_file.parent / "display.env")
+            name = clean_name(env.get("NAME") or env.get("LABEL")) or f"Monitor {mid}"
+            width = to_int(disp.get("VD_WIDTH"), 1920) or 1920
+            height = to_int(disp.get("VD_HEIGHT"), 1080) or 1080
             try:
-                number = int(env.get("SESSION_NUMBER", "0") or 0)
-            except ValueError:
-                number = 0
-            try:
-                port = int(env.get("SESSION_TUNNEL_PORT", "0") or 0)
-            except ValueError:
-                port = 0
-            if not port and number:
-                port = 5900 + number
+                online = False
+                pid_file = env_file.parent / "runner.pid"
+                if pid_file.is_file():
+                    os.kill(int(pid_file.read_text().strip()), 0)
+                    online = True
+            except (OSError, ValueError):
+                online = False
+            profile = (env.get("PROFILE") or "standard").lower()
+            if profile not in PROFILES:
+                profile = "standard"
             items.append({
-                "id": sid,
-                "label": env.get("SESSION_LABEL") or sid.replace("-", " ").title(),
-                "number": number or (len(items) + 1),
-                "user": env.get("SESSION_USER") or env.get("BG_USER") or "ghostdesk",
-                "tunnel_port": port or 5901,
-                "default": sid == default_name,
+                "id": mid,
+                "key": f"m{mid}",
+                "name": name,
+                "label": name,
+                "user": env.get("BG_USER") or f"ghostdesk{mid}",
+                "tunnel_port": to_int(env.get("TUNNEL_PORT"), 0) or (5900 + mid),
+                "profile": profile,
+                "width": width,
+                "height": height,
+                "hidpi": str(disp.get("VD_HIDPI", "0")).strip() in ("1", "true", "yes"),
+                "resolution": f"{width}x{height}",
+                "online": online,
+                "live_gib": 0.0,
+                "reserved_gib": 0.0,
+                "display_state": "",
                 "workspace": str(env_file.parent / "workspace"),
+                "default": False,
+                "created_at": env.get("CREATED_AT", ""),
             })
-        items.sort(key=lambda s: (s["number"], s["id"]))
-        if items and not any(s["default"] for s in items):
-            items[0]["default"] = True
+        items.sort(key=lambda x: x["id"])
+        default_id = self._default_monitor_id(items)
+        for item in items:
+            item["default"] = item["id"] == default_id
         return items
 
     # ---------- CLI bridge ----------
@@ -204,47 +295,85 @@ class SessionService:
         except (OSError, subprocess.TimeoutExpired):
             return None
 
-    def _status_for(self, sid: str, use_cache: bool = True) -> dict:
+    def _run_cli_elevated(self, args: list[str], timeout: float = 180.0):
+        """Run a mutating CLI command, using macOS admin authorization when needed.
+
+        Creating a monitor needs root for ``sysadminctl``/``launchctl``. When the
+        web app is not attached to a terminal, macOS can still show its standard
+        administrator prompt via ``osascript``. The CLI keeps file ownership on
+        the login user through ``GHOSTDESK_LOGIN_USER``.
+        """
+        if sys.platform == "darwin" and os.geteuid() != 0 and shutil.which("osascript"):
+            login_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
+            if not login_user:
+                try:
+                    import pwd
+                    login_user = pwd.getpwuid(os.getuid()).pw_name
+                except Exception:  # noqa: BLE001
+                    login_user = ""
+            parts: list[str] = []
+            if login_user:
+                parts.append(f"GHOSTDESK_LOGIN_USER={shlex.quote(login_user)}")
+            for key in ("GHOSTDESK_GLOBAL_DIR", "GHOSTDESK_USERS_ROOT", "GHOSTDESK_RAM_GUARD"):
+                val = os.environ.get(key)
+                if val:
+                    parts.append(f"{key}={shlex.quote(val)}")
+            parts.extend(shlex.quote(str(c)) for c in [self.cli_path, *args])
+            shell_cmd = " ".join(parts)
+            apple = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
+            script = f'do shell script "{apple}" with administrator privileges'
+            try:
+                return subprocess.run(
+                    ["osascript", "-e", script],
+                    capture_output=True, text=True, timeout=timeout,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+        return self._run_cli(args, timeout=timeout)
+
+    def _monitors_snapshot(self) -> dict:
+        proc = self._run_cli(["monitors", "--json"], timeout=8.0)
+        if proc is None or proc.returncode != 0:
+            return {}
+        return parse_json_output(proc.stdout)
+
+    def _status_for(self, mid: int, use_cache: bool = True) -> dict:
         now = time.time()
         with self._lock:
-            cached = self._status_cache.get(sid)
+            cached = self._status_cache.get(mid)
             if use_cache and cached and now - cached[0] < 1.0:
                 return dict(cached[1])
+        proc = self._run_cli(["-m", str(mid), "status", "--json"], timeout=4.0)
         status: dict = {}
-        proc = self._run_cli(["--session", sid, "status", "--json"], timeout=4.0)
         if proc is not None and proc.returncode == 0:
-            for line in proc.stdout.splitlines():
-                line = line.strip()
-                if line.startswith("{"):
-                    try:
-                        status = json.loads(line)
-                        break
-                    except json.JSONDecodeError:
-                        continue
+            status = parse_json_output(proc.stdout)
         with self._lock:
-            self._status_cache[sid] = (now, dict(status))
+            self._status_cache[mid] = (now, dict(status))
         return status
 
+    def _invalidate(self, mid: int) -> None:
+        with self._lock:
+            self._status_cache.pop(mid, None)
+
     # ---------- previews ----------
-    def _refresh_one(self, sid: str) -> None:
-        lock = self._preview_locks.setdefault(sid, threading.Lock())
+    def _refresh_one(self, mid: int) -> None:
+        key = str(mid)
+        lock = self._preview_locks.setdefault(key, threading.Lock())
         if not lock.acquire(blocking=False):
             return
         try:
-            out = self.cache_dir / f"{sid}.preview"
+            out = self.cache_dir / f"m{mid}.preview"
             try:
                 out.unlink()
             except FileNotFoundError:
                 pass
-            proc = self._run_cli(["--session", sid, "peek", str(out)], timeout=8.0)
+            proc = self._run_cli(["-m", str(mid), "peek", str(out)], timeout=8.0)
             if proc is None or proc.returncode != 0 or not out.is_file():
                 err = "Preview unavailable"
                 if proc is not None:
                     err = (proc.stderr.strip() or proc.stdout.strip() or err)
-                # Drop the old image so the dashboard shows the error instead of
-                # a stale screenshot that looks current.
                 with self._lock:
-                    self._previews[sid] = {"error": err[:200]}
+                    self._previews[key] = {"error": err[:200]}
                 return
             data = out.read_bytes()
             try:
@@ -256,15 +385,13 @@ class SessionService:
             mime = detect_mime(data)
             now_ts = time.time()
             with self._lock:
-                old = self._previews.get(sid, {})
+                old = self._previews.get(key, {})
                 if old.get("bytes") == data and old.get("bytes"):
-                    # Same pixels: keep the image URL stable, but record that a
-                    # fresh screenshot was taken just now.
                     old["error"] = ""
                     old["updated_at"] = now_ts
-                    self._previews[sid] = old
+                    self._previews[key] = old
                 else:
-                    self._previews[sid] = {
+                    self._previews[key] = {
                         "bytes": data,
                         "mime": mime,
                         "mtime": now_ts,
@@ -273,35 +400,35 @@ class SessionService:
                     }
         except Exception as exc:  # noqa: BLE001 - preview failures must never crash the server
             with self._lock:
-                self._previews[sid] = {"error": str(exc)[:200]}
+                self._previews[key] = {"error": str(exc)[:200]}
         finally:
             lock.release()
 
-    def _refresh_previews(self, sessions: list[dict], active_id: str) -> None:
+    def _refresh_previews(self, monitors: list[dict], active_id: str) -> None:
         try:
             now = time.time()
-            for session in sessions:
-                sid = session["id"]
-                status = self._status_for(sid)
-                if not status.get("online"):
+            for monitor in monitors:
+                mid = monitor["id"]
+                if not monitor.get("online"):
                     continue
-                is_active = (not active_id) or (sid == active_id)
+                is_active = (not active_id) or (str(mid) == str(active_id))
                 interval = (self.refresh_interval if is_active
                             else max(self.refresh_interval * 3.0, PASSIVE_REFRESH_INTERVAL))
+                key = str(mid)
                 with self._lock:
-                    last = self._last_preview_refresh.get(sid, 0.0)
+                    last = self._last_preview_refresh.get(key, 0.0)
                 if now - last < interval:
                     continue
                 with self._lock:
-                    self._last_preview_refresh[sid] = now
-                self._refresh_one(sid)
+                    self._last_preview_refresh[key] = now
+                self._refresh_one(mid)
         finally:
             with self._lock:
                 self._refreshing = False
 
-    def get_preview(self, sid: str) -> tuple[bytes, str] | None:
+    def get_preview(self, mid: str) -> tuple[bytes, str] | None:
         with self._lock:
-            pv = self._previews.get(sid)
+            pv = self._previews.get(str(mid))
             if pv and pv.get("bytes"):
                 return pv["bytes"], pv.get("mime", "application/octet-stream")
         return None
@@ -317,60 +444,209 @@ class SessionService:
             if should_refresh:
                 self._refreshing = True
                 self._last_refresh = now
-        sessions = self.discover_sessions()
-        if should_refresh:
-            threading.Thread(target=self._refresh_previews, args=(sessions, active_id), daemon=True).start()
-        out: list[dict] = []
+
+        snap = self._monitors_snapshot()
+        if snap:
+            host_raw = snap.get("host") or {}
+            m0_raw = snap.get("monitor0") or {}
+            raw_monitors = snap.get("monitors") or []
+            safe_alloc = to_float(snap.get("safe_allocatable_gib"), 0.0)
+            pending_gib = to_float(snap.get("pending_gib"), 0.0)
+            reserve_gib = to_float(snap.get("reserve_gib"), 2.0)
+            active_count = to_int(snap.get("active_count"), 0)
+        else:
+            host_raw = {}
+            m0_raw = {}
+            raw_monitors = self.discover_monitors()
+            safe_alloc = 0.0
+            pending_gib = 0.0
+            reserve_gib = 2.0
+            active_count = sum(1 for m in raw_monitors if m.get("online"))
+        swap = host_raw.get("swap") or {}
+        host = {
+            "total_gib": round(to_float(host_raw.get("total_gib"), 0.0), 2),
+            "used_gib": round(to_float(host_raw.get("used_gib"), 0.0), 2),
+            "available_gib": round(to_float(host_raw.get("available_gib"), 0.0), 2),
+            "pressure": host_raw.get("pressure") or "NORMAL",
+            "pressure_level": to_int(host_raw.get("pressure_level"), 1),
+            "swap_used_gib": round(to_float(swap.get("used_gib"), 0.0), 2),
+            "swap_total_gib": round(to_float(swap.get("total_gib"), 0.0), 2),
+        }
+        monitor0 = {
+            "id": 0,
+            "label": m0_raw.get("label") or HOST_LABEL,
+            "name": m0_raw.get("name") or HOST_LABEL,
+            "status": m0_raw.get("status") or HOST_STATUS,
+            "online": True,
+            "readonly": True,
+            "protected": True,
+            "user": m0_raw.get("user") or "",
+            "uid": to_int(m0_raw.get("uid"), 0),
+            "live_gib": round(to_float(m0_raw.get("live_gib"), 0.0), 2),
+            "display_summary": m0_raw.get("display_summary") or "display info unavailable",
+            "display_count": to_int(m0_raw.get("display_count"), 0),
+            "displays": m0_raw.get("displays") or [],
+        }
+
+        monitors: list[dict] = []
         token_q = f"token={quote(token, safe='')}&" if token else ""
-        for session in sessions:
-            status = self._status_for(session["id"])
+        for raw in raw_monitors:
+            mid = to_int(raw.get("id"), 0)
+            if mid < 1:
+                continue
+            status = self._status_for(mid) if raw.get("online") else {}
             with self._lock:
-                pv = dict(self._previews.get(session["id"], {}))
+                pv = dict(self._previews.get(str(mid), {}))
             has_preview = bool(pv.get("bytes"))
             preview = {
                 "available": has_preview,
-                "url": f"/api/sessions/{session['id']}/preview?{token_q}v={int(pv.get('mtime', 0) * 1000)}" if has_preview else "",
+                "url": f"/api/monitors/{mid}/preview?{token_q}v={int(pv.get('mtime', 0) * 1000)}" if has_preview else "",
                 "updated_at": pv.get("updated_at", pv.get("mtime", 0)),
                 "error": pv.get("error", ""),
             }
-            out.append({
-                **session,
-                "online": bool(status.get("online")),
-                "viewer": status.get("viewer", "CLOSED"),
-                "tunnel": bool(status.get("tunnel")),
-                "sleep_guard": bool(status.get("sleep_guard")),
-                "display": status.get("display") or "OFFLINE",
-                "workspace": status.get("workspace") or session["workspace"],
+            online = bool(raw.get("online")) or bool(status.get("online"))
+            monitors.append({
+                "id": mid,
+                "key": f"m{mid}",
+                "name": raw.get("name") or f"Monitor {mid}",
+                "label": raw.get("label") or raw.get("name") or f"Monitor {mid}",
+                "user": raw.get("user") or f"ghostdesk{mid}",
+                "tunnel_port": to_int(raw.get("tunnel_port"), 0) or (5900 + mid),
+                "profile": raw.get("profile") or "standard",
+                "resolution": raw.get("resolution") or "1920x1080",
+                "hidpi": bool(raw.get("hidpi")),
+                "online": online,
+                "default": bool(raw.get("default")),
+                "readonly": False,
+                "live_gib": round(to_float(raw.get("live_gib"), 0.0), 2),
+                "reserved_gib": round(to_float(raw.get("reserved_gib"), 0.0), 2),
+                "viewer": status.get("viewer") or ("CLOSED" if not online else ""),
+                "tunnel": bool(status.get("tunnel", False)),
+                "sleep_guard": bool(status.get("sleep_guard", False)),
+                "display": status.get("display") or raw.get("display_state") or ("OFFLINE" if not online else "Active"),
+                "workspace": status.get("workspace") or raw.get("workspace") or "",
                 "jobs": status.get("jobs") or [],
                 "preview": preview,
             })
+        monitors.sort(key=lambda x: x["id"])
+        default_id = to_int(snap.get("default_monitor_id"), 0) or self._default_monitor_id(monitors)
+        if monitors and not any(m["default"] for m in monitors):
+            for m in monitors:
+                m["default"] = m["id"] == default_id
+
+        if should_refresh:
+            threading.Thread(target=self._refresh_previews, args=(monitors, active_id), daemon=True).start()
+
         return {
             "ok": True,
             "app": APP_NAME,
             "version": VERSION,
-            "sessions": out,
+            "host": host,
+            "monitor0": monitor0,
+            "monitors": monitors,
+            "default_monitor_id": default_id,
+            "active_count": active_count,
+            "safe_allocatable_gib": round(safe_alloc, 2),
+            "pending_gib": round(pending_gib, 2),
+            "reserve_gib": round(reserve_gib, 2),
             "server_time": now,
         }
 
     # ---------- actions ----------
-    def run_action(self, sid: str, action: str) -> tuple[int, dict]:
-        sessions = {s["id"] for s in self.discover_sessions()}
-        if sid not in sessions:
-            return 404, {"ok": False, "error": "Unknown session"}
+    def _find_monitor(self, mid: int) -> dict | None:
+        for monitor in self.discover_monitors():
+            if monitor["id"] == mid:
+                return monitor
+        return None
+
+    def run_action(self, mid: int, action: str, payload: dict | None = None) -> tuple[int, dict]:
+        if mid == 0:
+            return 403, {"ok": False, "error": "Monitor 0 is your Mac's original desktop — read-only and protected."}
+        monitor = self._find_monitor(mid)
+        if monitor is None:
+            return 404, {"ok": False, "error": "Unknown monitor"}
+        payload = payload or {}
+        timeout = 20.0
         if action == "view":
-            proc = self._run_cli(["--session", sid, "view"], timeout=20.0)
+            proc = self._run_cli(["-m", str(mid), "view"], timeout=timeout)
         elif action == "hide":
-            proc = self._run_cli(["hide"], timeout=10.0)
+            proc = self._run_cli(["-m", str(mid), "hide"], timeout=10.0)
         elif action == "use":
-            proc = self._run_cli(["use", sid], timeout=10.0)
+            proc = self._run_cli(["use", str(mid)], timeout=10.0)
+        elif action == "boot":
+            proc = self._run_cli(["-m", str(mid), "boot"], timeout=45.0)
+        elif action == "shutdown":
+            proc = self._run_cli(["-m", str(mid), "shutdown"], timeout=30.0)
+        elif action == "rename":
+            name = clean_name(payload.get("name"))
+            if not name:
+                return 400, {"ok": False, "error": "Name cannot be empty (max 60 characters)."}
+            proc = self._run_cli(["monitor", "rename", str(mid), name], timeout=10.0)
+        elif action == "remove":
+            proc = self._run_cli(["monitor", "remove", str(mid)], timeout=45.0)
         else:
             return 400, {"ok": False, "error": "Unsupported action"}
         if proc is None:
             return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
-        output = proc.stdout.strip() or proc.stderr.strip()
+        output = (proc.stdout or "").strip()
+        err = (proc.stderr or "").strip()
         if proc.returncode != 0:
-            return 500, {"ok": False, "error": output[-600:] or f"GhostDesk CLI exited with {proc.returncode}"}
-        return 200, {"ok": True, "message": output[-600:]}
+            message = err or output or f"GhostDesk CLI exited with {proc.returncode}"
+            return 500, {"ok": False, "error": message[-900:]}
+        self._invalidate(mid)
+        if action == "remove":
+            with self._lock:
+                self._status_cache.pop(mid, None)
+                self._previews.pop(str(mid), None)
+                self._last_preview_refresh.pop(str(mid), None)
+        return 200, {"ok": True, "message": (output or f"Done: {action}")[-900:]}
+
+    def run_monitor_job(self, kind: str, payload: dict) -> tuple[int, dict]:
+        if kind == "plan":
+            raw_res = payload.get("resolution", "1080p")
+            resolution = clean_resolution(raw_res)
+            if not resolution:
+                return 400, {"ok": False, "error": "Invalid resolution. Use 1080p, 1440p, 4k, ultrawide, or WxH."}
+            profile = str(payload.get("profile") or "standard").lower()
+            if profile not in PROFILES:
+                return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}
+            hidpi = bool(payload.get("hidpi"))
+            args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
+            if hidpi:
+                args.append("--hidpi")
+            proc = self._run_cli(args, timeout=15.0)
+            if proc is None:
+                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
+            out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
+            if proc.returncode not in (0, 1):
+                return 500, {"ok": False, "error": out[-1500:] or f"ghostdesk monitor plan exited with {proc.returncode}"}
+            return 200, {"ok": True, "fits": proc.returncode == 0, "output": out[-4000:]}
+        if kind == "create":
+            raw_res = payload.get("resolution", "1080p")
+            resolution = clean_resolution(raw_res)
+            if not resolution:
+                return 400, {"ok": False, "error": "Invalid resolution. Use 1080p, 1440p, 4k, ultrawide, or WxH."}
+            profile = str(payload.get("profile") or "standard").lower()
+            if profile not in PROFILES:
+                return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}
+            hidpi = bool(payload.get("hidpi"))
+            name = clean_name(payload.get("name"))
+            args = ["monitor", "create", "--resolution", resolution, "--profile", profile]
+            if hidpi:
+                args.append("--hidpi")
+            if name:
+                args += ["--name", name]
+            proc = self._run_cli_elevated(args, timeout=240.0)
+            if proc is None:
+                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
+            out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
+            if proc.returncode != 0:
+                message = out or f"ghostdesk monitor create exited with {proc.returncode}"
+                return 500, {"ok": False, "error": message[-1500:]}
+            with self._lock:
+                self._last_refresh = 0.0
+            return 200, {"ok": True, "output": out[-3000:]}
+        return 400, {"ok": False, "error": "Unsupported monitor action"}
 
     # ---------- static assets ----------
     def asset(self, name: str) -> tuple[bytes, str] | None:
@@ -381,7 +657,7 @@ class SessionService:
                 return None
         if name.startswith("assets/"):
             filename = name[len("assets/"):]
-            if not SAFE_ASSET_RE.match(filename) or ".." in filename:
+            if filename == "AppIcon.icns" or not SAFE_ASSET_RE.match(filename) or ".." in filename:
                 return None
             mime = IMAGE_MIME.get(Path(filename).suffix.lower())
             if not mime:
@@ -396,9 +672,13 @@ class SessionService:
         try:
             page = (self.asset_dir / "index.html").read_text(encoding="utf-8")
         except OSError:
-            page = "<!DOCTYPE html><title>GhostDesk Sessions</title><h1>GhostDesk Sessions UI files are missing.</h1>"
+            page = "<!DOCTYPE html><title>GhostDesk</title><h1>GhostDesk web app files are missing.</h1>"
         page = page.replace("__GHOSTDESK_TOKEN__", html.escape(token, quote=True))
         return page.encode("utf-8")
+
+
+# Backward-compatible class name for older scripts.
+SessionService = MonitorService
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -439,21 +719,35 @@ class Handler(BaseHTTPRequestHandler):
             token = parse_qs(parsed.query).get("token", [""])[0]
         return secrets.compare_digest(token, self.server.token)  # type: ignore[attr-defined]
 
+    def _read_json_body(self) -> dict | None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0 or length > MAX_BODY:
+            return None
+        try:
+            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            return None
+        return payload if isinstance(payload, dict) else None
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         route = parsed.path
         if route == "/api/health":
             return self._send_json(200, {"ok": True, "app": APP_NAME, "version": VERSION})
-        if route == "/api/sessions":
+        if route in ("/api/state", "/api/sessions"):
             if not self._authorized(parsed, allow_query=True):
                 return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
             active = parse_qs(parsed.query).get("active", [""])[0]
             return self._send_json(200, self.server.service.snapshot(active_id=active, token=self.server.token))  # type: ignore[attr-defined]
-        m = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]+)/preview", route)
+        m = re.fullmatch(r"/api/(?:monitors|sessions)/([0-9]+|host)/preview", route)
         if m:
             if not self._authorized(parsed, allow_query=True):
                 return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
-            result = self.server.service.get_preview(m.group(1))  # type: ignore[attr-defined]
+            key = m.group(1)
+            result = self.server.service.get_preview(key)  # type: ignore[attr-defined]
             if not result:
                 return self._send_json(404, {"ok": False, "error": "No preview yet"})
             data, mime = result
@@ -483,27 +777,32 @@ class Handler(BaseHTTPRequestHandler):
         route = parsed.path
         if not self._authorized(parsed):
             return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
-        m = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]+)/action", route)
+
+        if route == "/api/monitors":
+            payload = self._read_json_body()
+            if payload is None:
+                return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+            action = payload.get("action")
+            if action not in ("plan", "create"):
+                return self._send_json(400, {"ok": False, "error": "Unsupported monitor action"})
+            status, body = self.server.service.run_monitor_job(action, payload)  # type: ignore[attr-defined]
+            return self._send_json(status, body)
+
+        m = re.fullmatch(r"/api/(?:monitors|sessions)/([0-9]+)/action", route)
         if not m:
             return self._send_json(404, {"ok": False, "error": "Not found"})
-        try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            length = 0
-        if length <= 0 or length > MAX_BODY:
-            return self._send_json(400, {"ok": False, "error": "Invalid request body"})
-        try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (ValueError, UnicodeDecodeError):
-            return self._send_json(400, {"ok": False, "error": "Invalid JSON"})
-        action = payload.get("action") if isinstance(payload, dict) else None
+        mid = int(m.group(1))
+        payload = self._read_json_body()
+        if mid != 0 and payload is None:
+            return self._send_json(400, {"ok": False, "error": "Invalid JSON body"})
+        action = payload.get("action") if isinstance(payload, dict) else "hide"
         if not isinstance(action, str):
             return self._send_json(400, {"ok": False, "error": "Missing action"})
-        status, body = self.server.service.run_action(m.group(1), action)  # type: ignore[attr-defined]
+        status, body = self.server.service.run_action(mid, action, payload or {})  # type: ignore[attr-defined]
         return self._send_json(status, body)
 
 
-def make_server(host: str, port: int, service: SessionService) -> ThreadingHTTPServer:
+def make_server(host: str, port: int, service: MonitorService) -> ThreadingHTTPServer:
     httpd = ThreadingHTTPServer((host, port), Handler)
     httpd.daemon_threads = True
     httpd.service = service  # type: ignore[attr-defined]
@@ -525,7 +824,7 @@ def write_token_file(path: Path, token: str) -> bool:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="GhostDesk Session Switcher UI server")
+    parser = argparse.ArgumentParser(description="GhostDesk multi-monitor web app server")
     parser.add_argument("--port", type=int, default=int(os.environ.get("GHOSTDESK_UI_PORT", DEFAULT_PORT)))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--open", action="store_true", help="Open the dashboard in the default browser")
@@ -534,18 +833,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     global_dir = Path(os.environ.get("GHOSTDESK_GLOBAL_DIR", DEFAULT_GLOBAL_DIR))
-    service = SessionService(global_dir, None, refresh_interval=args.refresh_interval)
+    service = MonitorService(global_dir, None, refresh_interval=args.refresh_interval)
     try:
         httpd = make_server(args.host, args.port, service)
     except OSError as exc:
-        print(f"Could not start GhostDesk Session UI on {args.host}:{args.port}: {exc}", file=sys.stderr)
+        print(f"Could not start GhostDesk web UI on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
     actual_port = httpd.server_address[1]
     token_file = (Path(args.token_file).expanduser() if args.token_file
                   else Path.home() / f"{TOKEN_FILE_PREFIX}{actual_port}")
     write_token_file(token_file, httpd.token)
     token_url = f"http://127.0.0.1:{actual_port}/?token={quote(httpd.token, safe='')}"
-    print(f"GhostDesk Session UI running at http://127.0.0.1:{actual_port}/ (private link in {token_file})", flush=True)
+    print(f"GhostDesk web app running at http://127.0.0.1:{actual_port}/ (private link in {token_file})", flush=True)
 
     def _request_stop(signum, frame) -> None:  # noqa: ARG001
         threading.Thread(target=httpd.shutdown, daemon=True).start()
