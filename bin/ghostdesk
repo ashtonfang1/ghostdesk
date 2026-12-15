@@ -659,21 +659,34 @@ login_password_is_mac() {
 }
 
 # Check an entered Mac login password without relying on a cached sudo ticket.
+# Returns 0 on success, 1 for a wrong password, 2 for an administrator-access problem.
 check_mac_password() {
   local pw="$1"
   if [ "$(id -u)" -eq 0 ] || [ "$PRIV_SUDO" -eq 0 ]; then
     return 0
   fi
   [ -n "$pw" ] || return 1
-  command -v sudo >/dev/null 2>&1 || return 1
+  if ! id -Gn "$LOGIN_USER" 2>/dev/null | tr ' ' '\n' | grep -qx admin; then
+    return 2
+  fi
+  command -v sudo >/dev/null 2>&1 || return 2
   sudo -k >/dev/null 2>&1 || true
-  printf '%s\n' "$pw" | sudo -S -p '' -v >/dev/null 2>&1
+  local err="" rc=0 low=""
+  err="$(printf '%s\n' "$pw" | sudo -S -p '' -v 2>&1)" || rc=$?
+  if [ "$rc" -eq 0 ]; then
+    return 0
+  fi
+  low="${err:l}"
+  if [[ "$low" == *"try again"* || "$low" == *"incorrect password"* ]]; then
+    return 1
+  fi
+  return 2
 }
 
 # Ask for the Mac login password on the terminal (hidden input, up to 3 tries).
 # On success it sets MAC_PASSWORD for the caller.
 prompt_mac_password() {
-  local prompt="$1" tries=1 mac_pw=""
+  local prompt="$1" tries=1 mac_pw="" rc=0
   MAC_PASSWORD=""
   while [ "$tries" -le 3 ]; do
     mac_pw=""
@@ -684,9 +697,17 @@ prompt_mac_password() {
       return 1
     fi
     echo "" >&2
-    if [ -n "$mac_pw" ] && check_mac_password "$mac_pw"; then
-      MAC_PASSWORD="$mac_pw"
-      return 0
+    if [ -n "$mac_pw" ]; then
+      check_mac_password "$mac_pw"
+      rc=$?
+      if [ "$rc" -eq 0 ]; then
+        MAC_PASSWORD="$mac_pw"
+        return 0
+      fi
+      if [ "$rc" -eq 2 ]; then
+        echo "Error: GhostDesk could not get administrator access for '$LOGIN_USER'. Use an administrator Mac user. Nothing was changed." >&2
+        return 1
+      fi
     fi
     if [ -z "$mac_pw" ]; then
       echo "The password cannot be empty." >&2
@@ -701,15 +722,21 @@ prompt_mac_password() {
 
 # Read the Mac login password from standard input (one line) for the web app.
 read_mac_password_stdin() {
-  local mac_pw=""
+  local mac_pw="" rc=0
   MAC_PASSWORD=""
   IFS= read -r mac_pw || true
   if [ -z "$mac_pw" ]; then
     echo "Error: no Mac login password was received. Nothing was changed." >&2
     return 1
   fi
-  if ! check_mac_password "$mac_pw"; then
-    echo "Error: that did not match your Mac login password. Nothing was changed." >&2
+  check_mac_password "$mac_pw"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "$rc" -eq 2 ]; then
+      echo "Error: GhostDesk could not get administrator access for '$LOGIN_USER'. Use an administrator Mac user. Nothing was changed." >&2
+    else
+      echo "Error: that did not match your Mac login password. Nothing was changed." >&2
+    fi
     return 1
   fi
   MAC_PASSWORD="$mac_pw"
@@ -718,16 +745,29 @@ read_mac_password_stdin() {
 
 grant_access_groups() {
   local user="$1"
-  local dsedit="" g
+  local dsedit="" g rc=0
   dsedit="$(command -v dseditgroup 2>/dev/null || true)"
   [ -z "$dsedit" ] && [ -x /usr/sbin/dseditgroup ] && dsedit=/usr/sbin/dseditgroup
   [ -z "$dsedit" ] && return 0
   for g in com.apple.access_ssh com.apple.access_screensharing; do
     if "$dsedit" -o read "$g" >/dev/null 2>&1 || priv "$dsedit" -o read "$g" >/dev/null 2>&1; then
-      priv "$dsedit" -o edit -a "$user" -t user "$g" >/dev/null 2>&1 || true
+      if ! priv "$dsedit" -o edit -a "$user" -t user "$g" >/dev/null 2>&1; then
+        rc=1
+        continue
+      fi
+      # Confirm membership instead of assuming the edit worked.
+      if ! { "$dsedit" -o checkmember -m "$user" "$g" 2>/dev/null || priv "$dsedit" -o checkmember -m "$user" "$g" 2>/dev/null; } | grep -qiE '^[[:space:]]*yes'; then
+        rc=1
+      fi
     fi
   done
-  return 0
+  return $rc
+}
+
+warn_access_groups_failed() {
+  local user="$1" mid="$2"
+  echo "Warning: could not add '$user' to the macOS Screen Sharing access group." >&2
+  echo "         If sign-in is refused, run 'ghostdesk monitor repair $mid'." >&2
 }
 
 # Grant the monitor user write access only to its workspace, jobs, queue and runtime state.
@@ -1141,8 +1181,9 @@ cmd_monitor_create() {
       fi
       local add_ok=0
       if [ "$pw_is_mac" -eq 1 ]; then
+        # Supply admin credentials so sysadminctl sets the password and Secure Token correctly.
         # Keep sysadminctl output off the screen so it can never echo the Mac password.
-        if priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw" >/dev/null 2>&1; then add_ok=1; fi
+        if priv "$sysadmin_bin" -adminUser "$LOGIN_USER" -adminPassword "$pw" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw" >/dev/null 2>&1; then add_ok=1; fi
       else
         if priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw"; then add_ok=1; fi
       fi
@@ -1156,7 +1197,7 @@ cmd_monitor_create() {
       chd="$(command -v createhomedir 2>/dev/null || true)"
       [ -z "$chd" ] && [ -x /usr/sbin/createhomedir ] && chd=/usr/sbin/createhomedir
       [ -n "$chd" ] && priv "$chd" -c -u "$NEW_USER" >/dev/null 2>&1 || true
-      grant_access_groups "$NEW_USER"
+      grant_access_groups "$NEW_USER" || warn_access_groups_failed "$NEW_USER" "$NEXT_ID"
       CREATED_PW=1
     else
       echo "Note: 'sysadminctl' is not available; skipping macOS account creation for '$NEW_USER'."
@@ -1164,10 +1205,19 @@ cmd_monitor_create() {
   else
     echo "Using existing macOS account '$NEW_USER' for Monitor $NEXT_ID."
     if [ -n "$sysadmin_bin" ] && [ ! -s "$NEW_DIR/login_password" ]; then
-      if priv "$sysadmin_bin" -resetPasswordFor "$NEW_USER" -newPassword "$pw" >/dev/null 2>&1; then
-        CREATED_PW=1
+      local reset_ok=0
+      if [ "$pw_is_mac" -eq 1 ]; then
+        if priv "$sysadmin_bin" -adminUser "$LOGIN_USER" -adminPassword "$pw" -resetPasswordFor "$NEW_USER" -newPassword "$pw" >/dev/null 2>&1; then reset_ok=1; fi
       else
-        echo "Note: could not set a new login password for existing account '$NEW_USER'. Run 'ghostdesk monitor password $NEXT_ID --reset' after creation."
+        if priv "$sysadmin_bin" -resetPasswordFor "$NEW_USER" -newPassword "$pw"; then reset_ok=1; fi
+      fi
+      if [ "$reset_ok" -eq 1 ]; then
+        CREATED_PW=1
+        if [ "$pw_is_mac" -eq 1 ]; then
+          grant_access_groups "$NEW_USER" || warn_access_groups_failed "$NEW_USER" "$NEXT_ID"
+        fi
+      else
+        echo "Note: could not set a new login password for existing account '$NEW_USER'. Set it in the GhostDesk web app (More info > Login password)."
         pw=""
       fi
     fi
@@ -1352,17 +1402,19 @@ cmd_monitor_rename() {
 }
 
 cmd_monitor_password() {
-  local target="" reset=0 random=0 want_mac=0
+  local target="" reset=0 random=0 want_mac=0 mac_stdin=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --reset) reset=1; shift ;;
       --random) random=1; reset=1; shift ;;
       --mac-password) want_mac=1; reset=1; shift ;;
+      --mac-password-stdin) want_mac=1; mac_stdin=1; reset=1; shift ;;
       -h|--help)
         echo "Usage: ghostdesk monitor password <ID> [--reset [--random]]"
         echo "  With no flags, show the monitor login password."
         echo "  --reset            Set it to your Mac login password (asks once, hidden input)."
         echo "  --reset --random   Set a new random password instead."
+        echo "  --mac-password-stdin  Read the Mac login password from standard input (web app)."
         return 0
         ;;
       -*) echo "Unknown option for 'monitor password': $1" >&2; exit 1 ;;
@@ -1403,26 +1455,36 @@ cmd_monitor_password() {
     fi
     local pw="" pw_is_mac=0
     if [ "$use_mac" -eq 1 ]; then
-      if [ "$want_mac" -eq 1 ] && [ ! -t 0 ]; then
-        echo "Error: --mac-password needs a Terminal window (hidden prompt). Use --reset --random for a separate password." >&2
-        exit 1
+      if [ "$mac_stdin" -eq 1 ]; then
+        if ! read_mac_password_stdin; then
+          exit 1
+        fi
+        pw="$MAC_PASSWORD"
+        pw_is_mac=1
+        _GD_ADMIN_PW="$pw"
+      else
+        if [ "$want_mac" -eq 1 ] && [ ! -t 0 ]; then
+          echo "Error: --mac-password needs a Terminal window (hidden prompt). Use --reset --random for a separate password." >&2
+          exit 1
+        fi
+        if [ "$want_mac" -eq 1 ]; then
+          echo "Set the login password for '$BG_USER' (Monitor $MONITOR_ID) to your Mac login password."
+          echo "(GhostDesk asks once and does not save it.)"
+        fi
+        if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
+          exit 1
+        fi
+        pw="$MAC_PASSWORD"
+        pw_is_mac=1
+        _GD_ADMIN_PW="$pw"
       fi
-      if [ "$want_mac" -eq 1 ]; then
-        echo "Set the login password for '$BG_USER' (Monitor $MONITOR_ID) to your Mac login password."
-        echo "(GhostDesk asks once and does not save it.)"
-      fi
-      if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
-        exit 1
-      fi
-      pw="$MAC_PASSWORD"
-      pw_is_mac=1
-      _GD_ADMIN_PW="$pw"
     else
       pw="$(generate_password)"
     fi
     local reset_ok=0
     if [ "$pw_is_mac" -eq 1 ]; then
-      if priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw" >/dev/null 2>&1; then reset_ok=1; fi
+      # Supply admin credentials so sysadminctl can reset a Secure Token account too.
+      if priv "$sysadmin_bin" -adminUser "$LOGIN_USER" -adminPassword "$pw" -resetPasswordFor "$BG_USER" -newPassword "$pw" >/dev/null 2>&1; then reset_ok=1; fi
     else
       if priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw"; then reset_ok=1; fi
     fi
@@ -1431,6 +1493,7 @@ cmd_monitor_password() {
       echo "Error: macOS password reset failed for '$BG_USER'." >&2
       exit 1
     fi
+    grant_access_groups "$BG_USER" || warn_access_groups_failed "$BG_USER" "$MONITOR_ID"
     if [ "$pw_is_mac" -eq 1 ]; then
       printf '%s\n' "$MAC_PW_MARKER" > "$LOGIN_PW_FILE"
       chmod 600 "$LOGIN_PW_FILE" 2>/dev/null || true
@@ -1450,7 +1513,7 @@ cmd_monitor_password() {
   echo "Login:    $BG_USER"
   echo "Viewer:   vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
   if [ ! -s "$LOGIN_PW_FILE" ]; then
-    echo "Password: (not stored; run 'ghostdesk monitor password $MONITOR_ID --reset' to set it to your Mac login password)"
+    echo "Password: (not stored; open the GhostDesk web app, select this monitor, and set it in More info > Login password)"
   elif [ "$(cat "$LOGIN_PW_FILE" 2>/dev/null)" = "$MAC_PW_MARKER" ]; then
     echo "Password: same as your Mac login password"
     echo "Stored:   not saved (GhostDesk does not store your Mac password)"
@@ -1470,10 +1533,15 @@ cmd_monitor_repair() {
   set_monitor_context "$rid"
   load_monitor
   mkdir -p "$CTL_DIR" "$JOBS_DIR" "$CMD_QUEUE_DIR" "$WORKSPACE_DIR" 2>/dev/null || true
-  grant_access_groups "$BG_USER"
+  local groups_ok=1
+  grant_access_groups "$BG_USER" || groups_ok=0
   grant_monitor_acl "$CTL_DIR" "$BG_USER"
   write_launchagent "$MONITOR_ID" "$BG_USER" "$CTL_DIR" || echo "Warning: could not write the LaunchAgent." 
-  echo "Repaired Monitor $MONITOR_ID ($MONITOR_NAME): folder permissions, access groups and LaunchAgent."
+  if [ "$groups_ok" -eq 1 ]; then
+    echo "Repaired Monitor $MONITOR_ID ($MONITOR_NAME): folder permissions, access groups and LaunchAgent."
+  else
+    echo "Repaired Monitor $MONITOR_ID ($MONITOR_NAME): folder permissions and LaunchAgent, but could not add '$BG_USER' to the macOS Screen Sharing access group." >&2
+  fi
 }
 
 cmd_monitor_dispatch() {

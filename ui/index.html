@@ -78,6 +78,25 @@
             </div>
           </div>
           <div id="detail-grid" class="detail-grid"></div>
+          <div id="password-panel" class="password-panel" hidden>
+            <div class="panel-head">
+              <h2>Login password</h2>
+            </div>
+            <p id="password-status" class="password-status"></p>
+            <label class="field" id="set-macpw-field">
+              <span>Mac login password <em>not saved</em></span>
+              <input id="set-macpw" class="text-input" type="password" maxlength="1024" autocomplete="off" aria-describedby="set-macpw-hint" placeholder="Your Mac login password">
+              <small id="set-macpw-hint" class="field-hint">GhostDesk uses it once to change this monitor's password. It does not save it.</small>
+            </label>
+            <label class="check-field">
+              <input id="set-randompw" type="checkbox">
+              <span>Generate a new separate password instead</span>
+            </label>
+            <div class="password-actions">
+              <button id="btn-password" class="btn btn-small" type="button">Change password</button>
+            </div>
+            <div id="password-result" class="create-result" hidden></div>
+          </div>
           <div id="jobs-panel" class="jobs-panel" hidden>
             <div class="panel-head">
               <h2>Jobs</h2>

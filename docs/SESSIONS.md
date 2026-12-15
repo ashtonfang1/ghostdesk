@@ -24,7 +24,7 @@ Each monitor gets:
 | Property | Value |
 | :--- | :--- |
 | ID | auto-increment `1, 2, 3, …` (no software cap) |
-| Account | `ghostdesk<ID>` (uses your Mac login password by default, not stored; or a random password in `monitors/m<ID>/login_password`, mode 600) |
+| Account | `ghostdesk<ID>` (uses your Mac login password by default, not stored; or a random password in `monitors/m<ID>/login_password`, mode 600). Change it in the web app: More info → Login password (or `ghostdesk monitor password <ID> --reset`) |
 | Name / Label | `--name` or `monitor rename`; default `Monitor <ID>` |
 | Tunnel port | first free port from `5900 + ID` upward |
 | LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` with argument `m<ID>`, `LimitLoadToSessionType = Aqua` |

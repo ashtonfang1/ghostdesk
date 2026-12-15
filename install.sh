@@ -283,6 +283,23 @@ EOF_APP_LAUNCHER
 
 build_sessions_app
 
+# Stop any old web app server so the updated UI server code is used.
+stop_old_ui_server() {
+  local pids=() pid cmd stopped=0
+  pids=($(pgrep -u "$(id -u)" -f "session_ui_server[.]py" 2>/dev/null || true))
+  for pid in $pids; do
+    cmd="$(ps -p "$pid" -o command= 2>/dev/null || true)"
+    [[ "$cmd" == *"session_ui_server.py"* ]] || continue
+    kill "$pid" 2>/dev/null && stopped=1
+  done
+  if [ "$stopped" -eq 1 ]; then
+    sleep 0.4
+    echo "Stopped the old GhostDesk web app server so the update can load."
+    echo "      Reopen GhostDesk Sessions (or run 'ghostdesk ui') to use the updated web app."
+  fi
+}
+stop_old_ui_server
+
 echo "Disabling App Nap for background display streaming..."
 defaults write com.apple.ScreenSharing NSAppSleepDisabled -bool YES >/dev/null 2>&1 || true
 
@@ -340,28 +357,16 @@ if [ ${#existing_ids[@]} -gt 0 ]; then
     if "$BIN_DIR/ghostdesk" monitor password "$mid" 2>/dev/null | grep -q "Password: same as your Mac login password"; then
       continue
     fi
-    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
-      printf "Monitor %s still has its own login password. Use your Mac login password for it now? [Y/n] " "$mid"
-      reply=""
-      read -r reply || reply="n"
-      case "$reply" in
-        [nN]*) ;;
-        *)
-          if "$BIN_DIR/ghostdesk" monitor password "$mid" --reset; then
-            continue
-          fi
-          ;;
-      esac
-    fi
-    echo "Note: Monitor $mid still has its own login password. To use your Mac login password instead:"
-    echo "      ghostdesk monitor password $mid --reset"
+    echo "Monitor $mid still has its own login password."
+    echo "      To use your Mac login password, open the GhostDesk web app, select Monitor $mid,"
+    echo "      open More info, and use Login password > Change password."
     echo ""
   done
 fi
 echo "Installation complete!"
 echo "Next steps:"
 echo "  1. source ~/.zshrc"
-echo "  2. ghostdesk -m 1 boot        Sign in as ghostdesk1 with your Mac login password (or run 'ghostdesk monitor password 1')"
+echo "  2. ghostdesk -m 1 boot        Sign in as ghostdesk1 with your Mac login password"
 echo "  3. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "  4. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""

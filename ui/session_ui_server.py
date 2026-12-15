@@ -50,6 +50,7 @@ PASSIVE_REFRESH_INTERVAL = 6.0
 MAX_BODY = 4096
 TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
 MAX_NAME_LEN = 48
+MAC_PW_MARKER = "__MAC_LOGIN_PASSWORD__"
 PROFILES = ("light", "standard", "heavy")
 RESOLUTION_PRESETS = ("1080p", "1440p", "4k", "ultrawide")
 HOST_LABEL = "Original Session — Host Console"
@@ -266,6 +267,32 @@ def summarize_cli_error(text: str) -> str:
     return lines[0] if lines else "GhostDesk could not finish that action."
 
 
+def mac_password_failure(out: str, empty_friendly: str):
+    """Map known CLI Mac-password errors to fixed responses without raw output."""
+    low = (out or "").lower()
+    if "did not match your mac login password" in low:
+        friendly = "That did not match your Mac login password. Nothing was changed."
+        return 400, {
+            "ok": False,
+            "error": "Error: that did not match your Mac login password. Nothing was changed.",
+            "friendly": friendly,
+        }
+    if "no mac login password was received" in low:
+        return 400, {
+            "ok": False,
+            "error": "Error: no Mac login password was received. Nothing was changed.",
+            "friendly": empty_friendly,
+        }
+    if "could not get administrator access" in low:
+        friendly = "GhostDesk needs an administrator Mac user. Nothing was changed."
+        return 400, {
+            "ok": False,
+            "error": "Error: GhostDesk could not get administrator access for the Mac user. Nothing was changed.",
+            "friendly": friendly,
+        }
+    return None
+
+
 class MonitorService:
     def __init__(self, global_dir: Path, cli_path: str | None = None,
                  refresh_interval: float = REFRESH_INTERVAL):
@@ -300,6 +327,18 @@ class MonitorService:
             if candidate and os.path.isfile(candidate) and os.access(candidate, os.X_OK):
                 return candidate
         return candidates[0] if candidates else "ghostdesk"
+
+    def _password_mode(self, mid: int) -> str:
+        """Return mac, random or none without ever returning the saved password."""
+        try:
+            raw = (self.monitors_dir / f"m{mid}" / "login_password").read_text(
+                encoding="utf-8", errors="replace"
+            ).strip()
+        except OSError:
+            return "none"
+        if raw == MAC_PW_MARKER:
+            return "mac"
+        return "random" if raw else "none"
 
     def _default_monitor_id(self, monitors: list[dict]) -> int:
         raw = ""
@@ -368,6 +407,7 @@ class MonitorService:
                 "workspace": str(env_file.parent / "workspace"),
                 "default": False,
                 "created_at": env.get("CREATED_AT", ""),
+                "password_mode": self._password_mode(mid),
             })
         items.sort(key=lambda x: x["id"])
         default_id = self._default_monitor_id(items)
@@ -632,6 +672,7 @@ class MonitorService:
                 "display": status.get("display") or raw.get("display_state") or ("OFFLINE" if not online else "Active"),
                 "workspace": status.get("workspace") or raw.get("workspace") or "",
                 "jobs": status.get("jobs") or [],
+                "password_mode": self._password_mode(mid),
                 "preview": preview,
             })
         monitors.sort(key=lambda x: x["id"])
@@ -673,6 +714,50 @@ class MonitorService:
             return 404, {"ok": False, "error": "Unknown monitor"}
         payload = payload or {}
         timeout = 20.0
+        if action == "set_password":
+            random_pw = bool(payload.get("random"))
+            mac_password = payload.get("mac_password")
+            if random_pw:
+                proc = self._run_cli_elevated(
+                    ["monitor", "password", str(mid), "--reset", "--random"], timeout=240.0
+                )
+            else:
+                pw_error = mac_password_error(mac_password)
+                if pw_error:
+                    return 400, {"ok": False, "error": pw_error, "friendly": pw_error}
+                if not isinstance(mac_password, str) or mac_password == "":
+                    msg = "Enter your Mac login password, or generate a new password."
+                    return 400, {"ok": False, "error": msg, "friendly": msg}
+                proc = self._run_cli_with_password(
+                    ["monitor", "password", str(mid), "--reset"], mac_password, timeout=240.0
+                )
+            if proc is None:
+                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
+            out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
+            if proc.returncode != 0:
+                if random_pw:
+                    message = out or f"ghostdesk monitor password exited with {proc.returncode}"
+                    return 500, {"ok": False, "error": message[-1200:], "friendly": summarize_cli_error(message)}
+                failure = mac_password_failure(out, "Enter your Mac login password, or generate a new password.")
+                if failure:
+                    return failure
+                # Never return raw CLI/sysadminctl output on this path: it could echo the Mac password.
+                return 500, {
+                    "ok": False,
+                    "error": "",
+                    "friendly": "GhostDesk could not change the password. Check that your Mac login password is correct and that your Mac user is an administrator, then try again.",
+                }
+            self._invalidate(mid)
+            result = {
+                "ok": True,
+                "message": out[-1200:],
+                "password_mode": "random" if random_pw else "mac",
+            }
+            if random_pw:
+                m = re.search(r"Reset password for '[^']+' \(Monitor \d+\): (\S+)", out)
+                if m:
+                    result["new_password"] = m.group(1)
+            return 200, result
         if action == "view":
             proc = self._run_cli(["-m", str(mid), "view"], timeout=timeout)
         elif action == "hide":
@@ -772,18 +857,9 @@ class MonitorService:
                 message = out or f"ghostdesk monitor create exited with {proc.returncode}"
                 low = message.lower()
                 if use_mac_password:
-                    if "did not match your mac login password" in low:
-                        return 400, {
-                            "ok": False,
-                            "error": "Error: that did not match your Mac login password. Nothing was changed.",
-                            "friendly": "That did not match your Mac login password. Nothing was changed.",
-                        }
-                    if "no mac login password was received" in low:
-                        return 400, {
-                            "ok": False,
-                            "error": "Error: no Mac login password was received. Nothing was changed.",
-                            "friendly": "Enter your Mac login password, or choose a separate password.",
-                        }
+                    failure = mac_password_failure(message, "Enter your Mac login password, or choose a separate password.")
+                    if failure:
+                        return failure
                 friendly = summarize_cli_error(message)
                 if "refused:" in low:
                     plan_args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
@@ -799,7 +875,7 @@ class MonitorService:
                     return 500, {
                         "ok": False,
                         "error": "",
-                        "friendly": "GhostDesk could not create the monitor. Check that your Mac login password is correct, then try again. For full details, run 'ghostdesk monitor create' in Terminal.",
+                        "friendly": "GhostDesk could not create the monitor. Check that your Mac login password is correct and that your Mac user is an administrator, then try again.",
                     }
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
             with self._lock:

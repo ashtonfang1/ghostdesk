@@ -20,6 +20,8 @@
     creating: false,
     created: false,
     modalReturnFocus: null,
+    passwordForKey: null,
+    passwordBusy: false,
     safeAllocatable: 0,
     reserveGib: 2.0,
   };
@@ -60,6 +62,13 @@
     managePanel: $('manage-panel'),
     btnUse: $('btn-use'),
     btnRemove: $('btn-remove'),
+    passwordPanel: $('password-panel'),
+    passwordStatus: $('password-status'),
+    setMacPwField: $('set-macpw-field'),
+    setMacPw: $('set-macpw'),
+    setRandomPw: $('set-randompw'),
+    btnPassword: $('btn-password'),
+    passwordResult: $('password-result'),
     toast: $('toast'),
     modal: $('modal-backdrop'),
     modalClose: $('modal-close'),
@@ -546,6 +555,8 @@
       var m0 = state.monitor0 || {};
       els.renamePanel.hidden = true;
       els.managePanel.hidden = true;
+      els.passwordPanel.hidden = true;
+      state.passwordForKey = null;
       els.detailGrid.append(
         detailTile('Console user', m0.user || '–'),
         detailTile('Display', m0.display_summary || 'Unavailable'),
@@ -559,12 +570,36 @@
     if (!m) {
       els.renamePanel.hidden = true;
       els.managePanel.hidden = true;
+      els.passwordPanel.hidden = true;
+      state.passwordForKey = null;
       els.detailGrid.append(el('p', 'detail-empty', 'Monitor details show up here when GhostDesk is connected.'));
       return;
     }
 
     els.renamePanel.hidden = false;
     els.managePanel.hidden = false;
+    els.passwordPanel.hidden = false;
+    var pwKey = String(m.id);
+    if (state.passwordForKey !== pwKey) {
+      state.passwordForKey = pwKey;
+      state.passwordBusy = false;
+      els.setMacPw.value = '';
+      els.setRandomPw.checked = false;
+      els.setMacPwField.hidden = false;
+      els.passwordResult.hidden = true;
+      els.passwordResult.className = 'create-result';
+      els.passwordResult.replaceChildren();
+      els.btnPassword.disabled = false;
+      els.btnPassword.textContent = 'Change password';
+    }
+    var account = m.user || ('ghostdesk' + m.id);
+    if (m.password_mode === 'mac') {
+      els.passwordStatus.textContent = 'Monitor ' + m.id + ' (' + account + ') uses your Mac login password.';
+    } else if (m.password_mode === 'random') {
+      els.passwordStatus.textContent = 'Monitor ' + m.id + ' (' + account + ') uses its own saved password.';
+    } else {
+      els.passwordStatus.textContent = 'Set the login password for Monitor ' + m.id + ' (' + account + ').';
+    }
     if (document.activeElement !== els.renameInput) {
       els.renameInput.value = m.name;
     }
@@ -845,6 +880,84 @@
       });
   }
 
+  /* ---------- Change login password (More info) ---------- */
+
+  function clearPasswordResult() {
+    if (els.passwordResult.hidden) return;
+    els.passwordResult.hidden = true;
+    els.passwordResult.className = 'create-result';
+    els.passwordResult.replaceChildren();
+  }
+
+  function showPasswordError(text, details) {
+    els.passwordResult.hidden = false;
+    els.passwordResult.className = 'create-result error';
+    els.passwordResult.replaceChildren();
+    els.passwordResult.append(el('strong', null, text));
+    if (details) appendDetails(els.passwordResult, 'Full message', details, false);
+  }
+
+  function changePassword() {
+    var m = selectedVirtual();
+    if (!m || state.passwordBusy) return;
+    var random = els.setRandomPw.checked;
+    var payload = { action: 'set_password' };
+    if (random) {
+      payload.random = true;
+    } else {
+      if (!els.setMacPw.value) {
+        showPasswordError('Enter your Mac login password, or generate a new password.');
+        els.setMacPw.focus();
+        return;
+      }
+      payload.mac_password = els.setMacPw.value;
+    }
+    var key = String(m.id);
+    var mid = m.id;
+    var acct = m.user || ('ghostdesk' + m.id);
+    state.passwordBusy = true;
+    els.btnPassword.disabled = true;
+    els.btnPassword.textContent = 'Changing…';
+    clearPasswordResult();
+    apiPost('/api/monitors/' + encodeURIComponent(key) + '/action', payload)
+      .then(function (data) {
+        if (state.passwordForKey !== key) return;
+        state.passwordBusy = false;
+        els.btnPassword.disabled = false;
+        els.btnPassword.textContent = 'Change password';
+        els.setMacPw.value = '';
+        els.passwordResult.hidden = false;
+        els.passwordResult.className = 'create-result success';
+        els.passwordResult.replaceChildren();
+        if (random) {
+          var newPw = data.new_password || '';
+          els.passwordResult.append(el('strong', null, 'Monitor ' + mid + ' has a new separate password.'));
+          if (newPw) {
+            els.passwordResult.append(el('span', 'result-sub', 'Sign in as ' + acct + ' with this password:'));
+            els.passwordResult.append(el('code', 'password-value', newPw));
+          } else {
+            els.passwordResult.append(el('span', 'result-sub', 'Sign in as ' + acct + ' with its new password.'));
+          }
+        } else {
+          els.passwordResult.append(el('strong', null, 'Password changed.'));
+          els.passwordResult.append(el('span', 'result-sub',
+            'Monitor ' + mid + ' (' + acct + ') now uses your Mac login password. ' +
+            'Sign in as ' + acct + ' with it. If the screen is already signed in, sign out and sign in again.'));
+        }
+        showToast('Password changed for Monitor ' + mid + '.', false);
+        refresh();
+      })
+      .catch(function (err) {
+        if (state.passwordForKey !== key) return;
+        state.passwordBusy = false;
+        els.btnPassword.disabled = false;
+        els.btnPassword.textContent = 'Change password';
+        var data = (err && err.data) ? err.data : {};
+        var friendly = data.friendly || (err && err.message) || 'GhostDesk could not change the password. Please try again.';
+        showPasswordError(friendly, data.error || '');
+      });
+  }
+
   /* ---------- Data flow ---------- */
 
   function schedulePoll() {
@@ -1011,6 +1124,18 @@
     clearCreateError();
   });
   els.addMacPw.addEventListener('input', clearCreateError);
+  els.setRandomPw.addEventListener('change', function () {
+    els.setMacPwField.hidden = els.setRandomPw.checked;
+    clearPasswordResult();
+  });
+  els.setMacPw.addEventListener('input', clearPasswordResult);
+  els.btnPassword.addEventListener('click', changePassword);
+  els.setMacPw.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      changePassword();
+    }
+  });
 
   document.addEventListener('keydown', function (e) {
     if (!els.modal.hidden) {

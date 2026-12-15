@@ -857,6 +857,48 @@ select.text-input {
   flex-wrap: wrap;
 }
 
+.password-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.password-panel .panel-head {
+  margin-bottom: 0;
+}
+
+.password-status {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.password-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.password-value {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--line-strong);
+  background: rgba(0, 0, 0, 0.3);
+  font-family: var(--mono);
+  font-size: 13px;
+  color: #dbe4ff;
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+
 .jobs-panel {
   padding: 11px 12px;
   border-radius: 10px;
@@ -1352,7 +1394,8 @@ select.text-input {
     padding-right: 16px;
   }
 
-  .modal-actions .btn {
+  .modal-actions .btn,
+  .password-actions .btn {
     flex: 1 1 auto;
   }
 }
