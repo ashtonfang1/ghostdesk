@@ -3,11 +3,25 @@
 Use this specification whenever an AI CLI coding agent (Claude Code, Gemini CLI, Codex CLI, Cursor, Aider) operates GhostDesk from the user's primary macOS account.
 
 ## Core Capability
-GhostDesk provides a **completely separate virtual second monitor and Aqua GUI desktop session on macOS** (`BG_USER`, default `ghostdesk`). Mouse movements, clicks, keystrokes, full-screen browsers, screen recordings, and clipboards inside GhostDesk **never interfere** with the user's physical display.
+GhostDesk provides **completely separate virtual monitors and Aqua GUI desktop sessions on macOS**. Two isolated sessions are configured by default:
+
+| # | Session | Label | macOS user | Viewer port | Workspace |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 1 | `general` | Whatever | `ghostdesk` | `5901` | `/Users/Shared/ghostdesk/sessions/general/workspace` |
+| 2 | `hackathontools` | Hackathon Tools | `ghostdesk2` | `5902` | `/Users/Shared/ghostdesk/sessions/hackathontools/workspace` |
+
+Mouse movements, clicks, keystrokes, full-screen browsers, screen recordings, and clipboards inside GhostDesk **never interfere** with the user's physical display or with the other session.
+
+## Choosing a Session
+- Target a session on any command with `ghostdesk --session <name> <command>` (or `-s <name>`), or set `GHOSTDESK_SESSION=<name>`.
+- Without either, commands use the session named in `/Users/Shared/ghostdesk/default_session` (change it with `ghostdesk use <name>`).
+- List sessions with `ghostdesk sessions`. Use `ghostdesk boot-all` / `ghostdesk shutdown-all` for all sessions.
+- Session 2 (`hackathontools`) has `ashtonfang1/hackathontools` cloned at `/Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools` and a preconfigured `devlogs` job (`npm run devlogs` on localhost:3456). Keep hackathon tooling in Session 2 and general work in Session 1 unless the user says otherwise.
+- Never run the Session Switcher UI on behalf of the user as a way to "switch": clicking cards is read-only by design. Use `ghostdesk --session <name> ...` in the terminal for actual work, and leave `view`/`hide`/`use` decisions to the user.
 
 ## Agent Operating Primitives
-- **Check session health:** `ghostdesk status` and `ghostdesk doctor`
-- **Stage code/assets across the user boundary:** `ghostdesk push <local_path> <workspace_subpath>` (writes to `/Users/Shared/ghostdesk/workspace/<workspace_subpath>` with world-accessible permissions; never execute paths inside the primary user's private `$HOME`).
+- **Check session health:** `ghostdesk sessions`, `ghostdesk --session <name> status [--json]`, and `ghostdesk --session <name> doctor`
+- **Stage code/assets across the user boundary:** `ghostdesk --session <name> push <local_path> <workspace_subpath>` (writes to `/Users/Shared/ghostdesk/sessions/<name>/workspace/<workspace_subpath>` with world-accessible permissions; never execute paths inside the primary user's private `$HOME`).
 - **Configure API keys/tokens:** `ghostdesk env set KEY=VALUE` or `ghostdesk env import <.env>`
 - **Run synchronous commands inside the isolated GUI session:** `ghostdesk exec "<cmd>"`
 - **Run concurrent background services (dev servers, browsers, macros, pipelines):**

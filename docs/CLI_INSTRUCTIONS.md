@@ -13,22 +13,74 @@ ghostdesk doctor
 `install.sh` options:
 
 ```bash
-./install.sh --user ghostdesk --resolution 1920x1080
-./install.sh --non-interactive --user ghostdesk   # fails instead of prompting if the user is missing
+./install.sh --user ghostdesk --user2 ghostdesk2 --resolution 1920x1080
+./install.sh --non-interactive --user ghostdesk --user2 ghostdesk2   # fails instead of prompting if a user is missing
+./install.sh --single-session --user ghostdesk                      # only Session 1
 ```
+
+`./install.sh` sets up Session 1 `general` (Whatever, user `ghostdesk`, port `5901`) and Session 2 `hackathontools` (Hackathon Tools, user `ghostdesk2`, port `5902`), clones `ashtonfang1/hackathontools` into Session 2's workspace, builds `~/Applications/GhostDesk Sessions.app`, and installs `ghostdesk ui`.
 
 ---
 
-## 2. One-Time macOS Security Toggles
+## 2. Sessions, the Session Switcher App & `hackathontools`
+
+```bash
+ghostdesk sessions                          # list sessions, users, ports, live state
+ghostdesk --session hackathontools status   # target one session explicitly
+ghostdesk --session general jobs
+GHOSTDESK_SESSION=hackathontools ghostdesk peek   # or use the environment variable
+ghostdesk use hackathontools                # change the default session (routing only)
+ghostdesk use general
+```
+
+- Session data (jobs, queue, workspace, display settings, `worker.env`, logs) lives in `/Users/Shared/ghostdesk/sessions/<name>/`. Shared programs, the UI, and examples live in `/Users/Shared/ghostdesk/`.
+- `ghostdesk use <name>` only changes which session terminal commands target when `--session` is omitted. It does not focus, stop, or modify running jobs.
+- `ghostdesk --session <name> shutdown` stops one session; `ghostdesk boot-all` and `ghostdesk shutdown-all` boot or stop every session.
+
+**Session Switcher app:**
+
+```bash
+open -a "GhostDesk Sessions"    # native window (or browser launcher fallback)
+ghostdesk ui                    # same dashboard from Terminal (http://127.0.0.1:4780/)
+ghostdesk ui --no-open          # server only
+```
+
+- Cards in the sidebar preview each session using read-only screenshots from `ghostdesk peek` and status from `ghostdesk status --json`.
+- Clicking a card, pressing `1`/`2`, or using the arrow keys only changes what the dashboard shows. No action request is sent, and nothing in either session is clicked, typed into, stopped, or started.
+- Only the buttons change anything: **Open live view** (`ghostdesk --session <name> view`), **Hide viewers** (`ghostdesk hide`), and **Set as default** (`ghostdesk use <name>`).
+- Previews refresh only while the dashboard is open and polling. Closing the app leaves sessions running; if the app started the UI server, it stops that server on quit.
+
+**Session 2 (`hackathontools`):**
+
+```bash
+cd /Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools
+ghostdesk --session hackathontools start --job devlogs
+ghostdesk --session hackathontools logs --job devlogs --recent
+ghostdesk --session hackathontools stop --job devlogs
+```
+
+The installer clones `https://github.com/ashtonfang1/hackathontools.git` there, unpacks the newest zip if the repo only contains one, and copies `.env.example` to `.env` when present. Add your own keys inside that `.env`. To install dependencies and check the repo from inside Session 2:
+
+```bash
+ghostdesk --session hackathontools exec "cd /Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools && npm install"
+ghostdesk --session hackathontools exec "cd /Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools && npm run check"
+```
+
+See [`SESSIONS.md`](SESSIONS.md) for the full guide, data layout, and troubleshooting.
+
+---
+
+## 3. One-Time macOS Security Toggles
 
 1. **Primary Profile (`System Settings -> General -> Sharing`):**
    - Enable **Remote Login** (port 22) and **Screen Sharing** (port 5900). Keep **Remote Management** OFF.
-2. **First Boot of Separate Monitor:**
+2. **First Boot of Both Sessions:**
    ```bash
-   ghostdesk boot
+   ghostdesk boot-all
    ```
-   - Log in with your `ghostdesk` credentials, check **Remember this password in my keychain**, and choose **Log in as yourself**.
-3. **Isolated `ghostdesk` Profile (`System Settings -> Privacy & Security` inside viewer):**
+   - For Session 1, log in with your `ghostdesk` credentials; for Session 2, log in with `ghostdesk2`.
+   - On each prompt, check **Remember this password in my keychain** and choose **Log in as yourself**.
+3. **Each Isolated Profile (`System Settings -> Privacy & Security` inside each viewer):**
    - **Screen & System Audio Recording:** Add `/bin/zsh` (required for `ghostdesk peek` and `ghostdesk record`) plus any pixel-capturing runtime (`python3`, `node`).
    - **Accessibility:** Add `/bin/zsh` plus any input-synthesizing runtime (`python3`, `node`, Chromium/Playwright).
 4. **Go Completely Invisible:**
@@ -40,33 +92,35 @@ On your primary account, allow your terminal to control **System Events** (`Syst
 
 ---
 
-## 3. Monitor Control, Screenshots & Demo Video Recording
+## 4. Monitor Control, Screenshots & Demo Video Recording
 
 ```bash
-# View monitor status & disjoint display info
+# View monitor status & disjoint display info (default session, or pick one)
 ghostdesk status
+ghostdesk --session hackathontools status
 ghostdesk exec "/Users/Shared/ghostdesk/bin/vdisplay --info"
 
 # Switch monitor resolution dynamically
 ghostdesk resolution 1080p
-ghostdesk resolution 1440p --hidpi
+ghostdesk --session hackathontools resolution 1440p --hidpi
 ghostdesk resolution 3440x1440
 
 # Capture a headless PNG screenshot
 ghostdesk peek --open
-ghostdesk peek ~/Desktop/monitor2.png
+ghostdesk --session hackathontools peek ~/Desktop/session2.png
 
 # Record a 15-second headless .mov video of the separate monitor
 ghostdesk record 15 ~/Desktop/product_demo.mov --open
 
 # Toggle interactive viewer window whenever desired
 ghostdesk view
+ghostdesk --session hackathontools view
 ghostdesk hide
 ```
 
 ---
 
-## 4. Multi-Job Workflows, Files, Clipboard & Secrets
+## 5. Multi-Job Workflows, Files, Clipboard & Secrets
 
 ```bash
 # Inject API keys / tokens for background agents & GitHub CLI
@@ -74,11 +128,12 @@ ghostdesk env set GITHUB_TOKEN=ghp_yourtoken
 ghostdesk env set ANTHROPIC_API_KEY=sk-ant-...
 ghostdesk env list
 
-# Push local project files into the isolated monitor's workspace (/Users/Shared/ghostdesk/workspace)
+# Push local project files into the active session's workspace
+# (/Users/Shared/ghostdesk/sessions/<name>/workspace; Session 1 = general, Session 2 = hackathontools)
 ghostdesk push ./my_project my_project
 
-# Start multiple concurrent jobs on the separate monitor
-ghostdesk start --job web "python3 -m http.server 4180 --directory /Users/Shared/ghostdesk/workspace"
+# Start multiple concurrent jobs on the separate monitor (add --session <name> to pick a session)
+ghostdesk start --job web "python3 -m http.server 4180 --directory /Users/Shared/ghostdesk/sessions/general/workspace"
 ghostdesk start --job browser "/usr/bin/python3 /Users/Shared/ghostdesk/examples/headed_browser_demo.py"
 
 # Monitor and manage individual jobs
@@ -98,27 +153,27 @@ ghostdesk pull hackathon_runs ./results
 
 ---
 
-## 5. End-to-End Hackathon Apply, Build, Demo & Submit Workflow
+## 6. End-to-End Hackathon Apply, Build, Demo & Submit Workflow
 
-See [`examples/hackathon_autopilot/README.md`](../examples/hackathon_autopilot/README.md) for full details. Quick setup:
+See [`examples/hackathon_autopilot/README.md`](../examples/hackathon_autopilot/README.md) for full details. The examples below use the default session (`general`); add `--session hackathontools` to any command to run them in Session 2 instead. Quick setup:
 
 ```bash
 # 1. Create a shared Python + Playwright environment accessible inside the separate monitor
 #    (this downloads Chromium and can take a few minutes; exec waits up to 10 minutes)
-ghostdesk exec "python3 -m venv /Users/Shared/ghostdesk/workspace/.venv && \
-  /Users/Shared/ghostdesk/workspace/.venv/bin/pip install -r /Users/Shared/ghostdesk/examples/hackathon_autopilot/requirements.txt && \
-  /Users/Shared/ghostdesk/workspace/.venv/bin/playwright install chromium"
+ghostdesk exec "python3 -m venv /Users/Shared/ghostdesk/sessions/general/workspace/.venv && \
+  /Users/Shared/ghostdesk/sessions/general/workspace/.venv/bin/pip install -r /Users/Shared/ghostdesk/examples/hackathon_autopilot/requirements.txt && \
+  /Users/Shared/ghostdesk/sessions/general/workspace/.venv/bin/playwright install chromium"
 
 # 2. Copy and edit your applicant profile
-cp /Users/Shared/ghostdesk/examples/hackathon_autopilot/profile.example.json /Users/Shared/ghostdesk/workspace/profile.json
+cp /Users/Shared/ghostdesk/examples/hackathon_autopilot/profile.example.json /Users/Shared/ghostdesk/sessions/general/workspace/profile.json
 
 # 3. Log into hackathon portals (Devpost, GitHub, Luma, etc.) once inside the persistent isolated browser profile
-ghostdesk start --job login "/Users/Shared/ghostdesk/workspace/.venv/bin/python /Users/Shared/ghostdesk/examples/hackathon_autopilot/autopilot.py login --url https://devpost.com/users/login"
+ghostdesk start --job login "/Users/Shared/ghostdesk/sessions/general/workspace/.venv/bin/python /Users/Shared/ghostdesk/examples/hackathon_autopilot/autopilot.py login --url https://devpost.com/users/login"
 ghostdesk view   # Complete sign-in once inside the isolated monitor, then run: ghostdesk hide && ghostdesk stop --job login
 
 # 4. Run autonomous apply -> create project -> record 1080p demo video -> submit pipeline on the hidden second monitor
-ghostdesk start --job hackathon "/Users/Shared/ghostdesk/workspace/.venv/bin/python /Users/Shared/ghostdesk/examples/hackathon_autopilot/autopilot.py run-all \
-  --profile /Users/Shared/ghostdesk/workspace/profile.json \
+ghostdesk start --job hackathon "/Users/Shared/ghostdesk/sessions/general/workspace/.venv/bin/python /Users/Shared/ghostdesk/examples/hackathon_autopilot/autopilot.py run-all \
+  --profile /Users/Shared/ghostdesk/sessions/general/workspace/profile.json \
   --apply-url 'https://example-hackathon.devpost.com/register' \
   --submit-url 'https://example-hackathon.devpost.com/submissions/new' \
   --idea 'Realtime multimodal accessibility copilot for live lectures'"
@@ -127,7 +182,7 @@ ghostdesk logs --job hackathon
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 **`ghostdesk boot` says Remote Login or Screen Sharing is OFF**
 Turn both on in `System Settings -> General -> Sharing`, then run `ghostdesk doctor`.
@@ -138,8 +193,17 @@ Check **Remember this password in my keychain** on the first login. The loopback
 **`ghostdesk boot` connects to your main desktop instead of a second monitor**
 Sign in with the isolated user and choose **Log in as yourself**. Do not choose "Ask to share screen" or connect to your primary display.
 
+**`Unknown session '<name>'`**
+Run `ghostdesk sessions` to see the available sessions, or re-run `./install.sh` to create them. Without `--session`, commands use `default_session`, which `ghostdesk use <name>` changes.
+
 **`ghostdesk status` says `Aqua Daemon: INACTIVE`**
-Run `ghostdesk boot` and finish the sign-in. If it still fails, check `/Users/Shared/ghostdesk/runner.log`. The LaunchAgent starts when the isolated user's graphical session starts.
+Run `ghostdesk --session <name> boot` and finish the sign-in. If it still fails, check `/Users/Shared/ghostdesk/sessions/<name>/runner.log`. The LaunchAgent starts when that isolated user's graphical session starts.
+
+**The Session Switcher app is blank or cannot reach the UI server**
+Run `ghostdesk ui --no-open` in Terminal to see Python errors. Install Python 3 (Xcode Command Line Tools) and re-run `./install.sh` to rebuild `~/Applications/GhostDesk Sessions.app`. A card showing **Offline** means that session is not booted: run `ghostdesk --session <name> boot`.
+
+**A session's viewer/preview is missing after switching cards**
+Switching cards is read-only and never boots or wakes a session. Use **Open live view** (or `ghostdesk --session <name> view`) to open the real viewer for that session.
 
 **`ghostdesk peek` or `ghostdesk record` fails**
 Inside the isolated session (`ghostdesk view`), open `System Settings -> Privacy & Security -> Screen & System Audio Recording` and add `/bin/zsh`. Then run the command again.
@@ -167,7 +231,7 @@ Use letters, digits, and underscores only, and do not start with a digit (for ex
 
 ---
 
-## 7. Publishing to GitHub
+## 8. Publishing to GitHub
 
 ```bash
 ./publish_github.sh            # Public GitHub repository
@@ -178,11 +242,11 @@ The script refuses to publish if a `.env` file, `profile.json`, `worker.env`, or
 
 ---
 
-## 8. Uninstall
+## 9. Uninstall
 
 ```bash
 cd ~/ghostdesk
 ./uninstall.sh
 ```
 
-This stops jobs, removes the LaunchAgent, the loopback tunnel key, the `ghostdesk` CLI, and `/Users/Shared/ghostdesk`, and restores your home folder permissions to the mode recorded at install time. The isolated macOS user is kept so no data inside its home folder is lost. Delete it in `System Settings -> Users & Groups` if you no longer need it.
+This stops all sessions, removes both runner LaunchAgents, `~/Applications/GhostDesk Sessions.app`, the loopback tunnel key, the `ghostdesk` CLI, and `/Users/Shared/ghostdesk`, and restores your home folder permissions to the mode recorded at install time. The isolated macOS users (`ghostdesk`, `ghostdesk2`) are kept so no data inside their home folders is lost. Delete them in `System Settings -> Users & Groups` if you no longer need them.

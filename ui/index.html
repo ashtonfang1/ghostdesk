@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ghostdesk-token" content="__GHOSTDESK_TOKEN__">
+  <title>GhostDesk Sessions</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <header class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2.5" y="4" width="13" height="10" rx="2"></rect>
+            <path d="M6 18h6"></path>
+            <rect x="15" y="9" width="6.5" height="11" rx="1.6"></rect>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">GhostDesk</div>
+          <div class="brand-sub">Sessions</div>
+        </div>
+      </header>
+
+      <div class="sidebar-heading">
+        <span>Isolated sessions</span>
+        <span id="session-count" class="count-pill">–</span>
+      </div>
+      <nav id="session-list" class="session-list" aria-label="Sessions"></nav>
+
+      <div class="sidebar-note">
+        <span class="note-dot" aria-hidden="true"></span>
+        <p>Selecting a card only changes this window. A running session stays untouched until you press <strong>Open live view</strong>, <strong>Hide viewers</strong>, or <strong>Set as default</strong>.</p>
+      </div>
+
+      <footer class="sidebar-foot">
+        <span>GhostDesk UI v__GHOSTDESK_VERSION__</span>
+        <span id="refresh-state" class="refresh-state">Connecting…</span>
+      </footer>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span id="stage-number" class="stage-number accent-0">1</span>
+          <div class="topbar-text">
+            <h1 id="stage-label">Loading…</h1>
+            <p id="stage-sub" class="stage-sub">Reading session registry</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <button id="btn-hide" class="btn btn-ghost" type="button" disabled>Hide viewers</button>
+          <button id="btn-use" class="btn btn-ghost" type="button" disabled>Set as default</button>
+          <button id="btn-view" class="btn btn-primary" type="button" disabled>Open live view</button>
+        </div>
+      </header>
+
+      <section class="stage" aria-label="Read-only session preview">
+        <div class="stage-frame">
+          <div class="frame-bar">
+            <div class="frame-pill readonly">
+              <span class="pill-dot" aria-hidden="true"></span>
+              READ-ONLY PREVIEW
+            </div>
+            <div class="frame-meta">
+              <span id="preview-updated">No preview yet</span>
+              <span class="meta-sep" aria-hidden="true">•</span>
+              <span id="preview-size">–</span>
+            </div>
+          </div>
+          <div class="screen">
+            <img id="preview-img" class="preview-img" alt="Read-only preview of the selected session monitor" hidden>
+            <div id="screen-placeholder" class="screen-placeholder">
+              <div class="placeholder-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="2.5" y="4" width="19" height="13" rx="2"></rect>
+                  <path d="M8 21h8M12 17v4"></path>
+                </svg>
+              </div>
+              <h2 id="placeholder-title">Waiting for status…</h2>
+              <p id="placeholder-text">Connecting to the local GhostDesk service.</p>
+            </div>
+          </div>
+        </div>
+        <p class="stage-caption">
+          <span class="caption-lock" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="11" width="16" height="10" rx="2"></rect>
+              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
+            </svg>
+          </span>
+          <span>Previews are headless screenshots taken with <code>ghostdesk peek</code> and refresh only while this window is open. Live screen sharing starts only when you press <strong>Open live view</strong>. Press <kbd>1</kbd> or <kbd>2</kbd> to switch cards.</span>
+        </p>
+      </section>
+
+      <section class="details">
+        <div class="detail-grid" id="detail-grid"></div>
+        <div class="jobs-panel">
+          <div class="panel-head">
+            <h2>Jobs</h2>
+            <span id="jobs-count" class="count-pill">0</span>
+          </div>
+          <div id="jobs-list" class="jobs-list"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

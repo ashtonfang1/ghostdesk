@@ -5,7 +5,16 @@
 umask 000
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:$HOME/.local/bin:$PATH"
 
-CTL_DIR="/Users/Shared/ghostdesk"
+GLOBAL_DIR="/Users/Shared/ghostdesk"
+SESSION_NAME="${1:-}"
+if [ -n "$SESSION_NAME" ]; then
+  CTL_DIR="$GLOBAL_DIR/sessions/${SESSION_NAME//[^a-zA-Z0-9_-]/}"
+  if [ -f "$CTL_DIR/session.env" ]; then
+    source "$CTL_DIR/session.env" 2>/dev/null || true
+  fi
+else
+  CTL_DIR="$GLOBAL_DIR"   # legacy single-session layout
+fi
 JOBS_DIR="$CTL_DIR/jobs"
 WORKSPACE_DIR="$CTL_DIR/workspace"
 WORKER_ENV="$CTL_DIR/worker.env"
@@ -13,7 +22,7 @@ WORKER_ENV="$CTL_DIR/worker.env"
 CMD_QUEUE_DIR="$CTL_DIR/queue"
 DISPLAY_ENV="$CTL_DIR/display.env"
 DISPLAY_STATE="$CTL_DIR/display_state"
-VDISPLAY_BIN="$CTL_DIR/bin/vdisplay"
+VDISPLAY_BIN="$GLOBAL_DIR/bin/vdisplay"
 VDISPLAY_PID_FILE="$CTL_DIR/vdisplay.pid"
 
 EXEC_OUT="$CTL_DIR/exec.out"

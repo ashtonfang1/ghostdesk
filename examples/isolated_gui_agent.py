@@ -24,7 +24,7 @@ def main():
         import pyautogui
         pyautogui.FAILSAFE = False
     except ImportError:
-        print("Install pyautogui in /Users/Shared/ghostdesk/workspace/.venv first.", flush=True)
+        print("Install pyautogui in /Users/Shared/ghostdesk/sessions/general/workspace/.venv first.", flush=True)
         sys.exit(1)
 
     w, h = pyautogui.size()

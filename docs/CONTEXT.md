@@ -23,8 +23,8 @@ Tools that instantiate `CGVirtualDisplay` inside your active login session (Desk
 
 GhostDesk combines macOS's concurrent multi-user Aqua architecture with an in-session `CGVirtualDisplay` monitor and an atomic multi-job CLI bridge:
 
-### A. Disjoint `WindowServer` Session & Virtual Framebuffer (`127.0.0.1:5901 -> 5900`)
-macOS supports concurrent graphical Aqua sessions across separate local user accounts. By tunneling loopback port `5901 -> 5900` over a passwordless `ed25519` SSH key and connecting in **"Log in as yourself"** mode, macOS keeps an off-console GPU-backed desktop active for `ghostdesk` while your physical display remains 100% dedicated to your primary user.
+### A. Disjoint `WindowServer` Sessions & Virtual Framebuffers (`127.0.0.1:5901 -> 5900`, `5902 -> 5900`)
+macOS supports concurrent graphical Aqua sessions across separate local user accounts. GhostDesk creates two by default: Session 1 `general` (user `ghostdesk`, port `5901`) and Session 2 `hackathontools` (user `ghostdesk2`, port `5902`). By tunneling each loopback port over a passwordless `ed25519` SSH key and connecting in **"Log in as yourself"** mode, macOS keeps an off-console GPU-backed desktop active for each isolated account while your physical display remains 100% dedicated to your primary user. Each session has its own LaunchAgent (`com.ghostdesk.runner.general`, `com.ghostdesk.runner.hackathontools`) running `runner.sh <session>`, its own queue, jobs, workspace, display state, and environment file under `/Users/Shared/ghostdesk/sessions/<name>/`.
 
 ### B. Dedicated In-Session `CGVirtualDisplay` (`src/vdisplay.m`)
 Inside `ghostdesk`'s Aqua session, `runner.sh` launches `vdisplay`, an Objective-C binary that provisions a configurable virtual monitor (`1920x1080`, `2560x1440`, `3840x2160`, `3440x1440`, optional HiDPI) via dynamic Objective-C runtime lookup (`NSClassFromString`).
@@ -36,15 +36,18 @@ Inside `ghostdesk`'s Aqua session, `runner.sh` launches `vdisplay`, an Objective
 - **`ghostdesk peek` & `ghostdesk record`:** Triggers `/usr/sbin/screencapture -x` (PNG) or `/usr/sbin/screencapture -x -V <sec>` (`.mov` video) *inside* the isolated Aqua session—ideal for capturing live hackathon product demo videos and visual agent checkpoints headlessly.
 
 ### D. Unix Permission Boundary
-Every job, browser, and agent runs as the isolated `ghostdesk` user, never as your primary login. `install.sh` locks your primary home folder to `chmod 700` (and `uninstall.sh` restores the mode recorded in `install_meta.env`), so the isolated account cannot read your personal files. `/Users/Shared/ghostdesk/workspace/` is the only shared exchange directory, and both accounts reach it only through `ghostdesk push` and `ghostdesk pull`. The isolated account is a standard user, not an admin.
+Every job, browser, and agent runs as the isolated macOS user for its session (`ghostdesk` or `ghostdesk2`), never as your primary login. `install.sh` locks your primary home folder to `chmod 700` (and `uninstall.sh` restores the mode recorded in `install_meta.env`), so the isolated accounts cannot read your personal files. Each session's workspace (`/Users/Shared/ghostdesk/sessions/<name>/workspace/`) is the exchange directory for that session, and files cross it only through `ghostdesk push` and `ghostdesk pull`. The isolated accounts are standard users, not admins, and the two sessions cannot read each other's session data or clipboard.
 
 ### E. Multi-Job Aqua Supervisor, Env Forwarding & Explicit Bridges
 Real-world workflows (such as building, serving, testing, recording, and submitting a full-stack hackathon project) require multiple concurrent processes inside the separate monitor:
-- **Queue-based IPC (`/Users/Shared/ghostdesk/queue/*.req`):** Every CLI call atomically writes a unique `.req` file consumed in order by `runner.sh`, preventing race conditions when launching concurrent jobs (`--job server`, `--job agent`, `--job macro`).
-- **Environment Injection (`worker.env`):** macOS `LaunchAgent` daemons do not inherit your primary shell's exported tokens. `ghostdesk env` manages `/Users/Shared/ghostdesk/worker.env`, automatically sourced into every job and `exec` subshell.
+- **Queue-based IPC (`/Users/Shared/ghostdesk/sessions/<name>/queue/*.req`):** Every CLI call atomically writes a unique `.req` file consumed in order by that session's `runner.sh`, preventing race conditions when launching concurrent jobs (`--job server`, `--job agent`, `--job macro`).
+- **Environment Injection (`worker.env`):** macOS `LaunchAgent` daemons do not inherit your primary shell's exported tokens. `ghostdesk env` manages the active session's `worker.env`, automatically sourced into every job and `exec` subshell.
 - **Explicit File & Clipboard Bridges (`push`/`pull`, `clip-set`/`clip-get`):** Files and clipboards stay isolated by default, with explicit one-line CLI commands when you choose to transfer assets across the boundary.
 
 ---
+
+### F. Read-Only Session Switcher UI
+`ui/session_ui_server.py` (Python 3 standard library only) serves the dashboard on `127.0.0.1:4780`; `src/sessionui.m` wraps it in a native `WKWebView` app (`~/Applications/GhostDesk Sessions.app`), with a browser launcher fallback when no compiler is available. The dashboard lists sessions from `/Users/Shared/ghostdesk/sessions/*/session.env`, reads status through `ghostdesk --session <name> status --json`, and builds previews only with `ghostdesk --session <name> peek`. Preview refreshes run only while a dashboard window is polling `/api/sessions` and stop when it closes. Clicking cards is local UI state only; the three buttons map to fixed CLI subcommands (`view`, `hide`, `use`) behind a per-run token and a self-only Content Security Policy. The server never runs arbitrary shell commands and never focuses, types into, or stops a session while browsing.
 
 ## 3. Shared Kernel Network Note (Localhost Ports)
 

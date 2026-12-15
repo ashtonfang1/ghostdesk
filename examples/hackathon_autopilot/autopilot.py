@@ -61,8 +61,8 @@ def load_profile(profile_path: str) -> dict:
     if not p.exists():
         raise FileNotFoundError(f"Profile JSON not found: {profile_path}")
     data = json.loads(p.read_text(encoding="utf-8"))
-    data.setdefault("browser_profile_dir", "/Users/Shared/ghostdesk/workspace/.browser_profile")
-    data.setdefault("projects_root_dir", "/Users/Shared/ghostdesk/workspace/hackathon_runs")
+    data.setdefault("browser_profile_dir", "/Users/Shared/ghostdesk/sessions/general/workspace/.browser_profile")
+    data.setdefault("projects_root_dir", "/Users/Shared/ghostdesk/sessions/general/workspace/hackathon_runs")
     data.setdefault("auto_click_final_submit", True)
     return data
 
@@ -622,7 +622,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="stage", required=True)
 
     p_login = sub.add_parser("login", help="Open persistent isolated browser for one-time portal authentication")
-    p_login.add_argument("--profile", default="/Users/Shared/ghostdesk/workspace/profile.json")
+    p_login.add_argument("--profile", default="/Users/Shared/ghostdesk/sessions/general/workspace/profile.json")
     p_login.add_argument("--url", default="https://devpost.com/users/login")
 
     p_apply = sub.add_parser("apply", help="Auto-fill and submit a hackathon registration page")
