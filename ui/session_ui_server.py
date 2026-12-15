@@ -9,9 +9,9 @@ Browsing the dashboard is read-only: it only reads session status and takes
 headless screenshots with `ghostdesk peek`. Nothing in a session is focused,
 typed into, stopped, or restarted while you browse. The only actions that
 touch a session are the explicit buttons in the app:
-  - Open live view  -> opens the Screen Sharing viewer for that session
-  - Hide viewers    -> hides the Screen Sharing windows
-  - Set as default  -> sets which session terminal commands use by default
+  - Open screen     -> opens the Screen Sharing viewer for that session
+  - Hide screens    -> hides the Screen Sharing windows
+  - Make default    -> sets which session terminal commands use by default
 
 The server binds 127.0.0.1 only and requires a per-run token for the dashboard,
 API reads, previews and actions. The token is written to a 0600 file in the
@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 APP_NAME = "ghostdesk-ui"
-VERSION = "3.2.0"
+VERSION = "3.3.0"
 DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 DEFAULT_PORT = 4780
 REFRESH_INTERVAL = 2.0
@@ -51,13 +51,18 @@ TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
 
 GATE_HTML = (
     "<!DOCTYPE html><html><head><meta charset='utf-8'><title>GhostDesk Sessions</title>"
-    "<style>body{margin:0;background:#0b0d12;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
+    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
+    "<style>body{margin:0;background:#080b13;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
     "display:flex;align-items:center;justify-content:center;height:100vh}"
-    ".box{max-width:520px;padding:32px;text-align:center}h1{font-size:21px;margin:0 0 12px}"
-    "p{color:#8b93a5;line-height:1.6;margin:0;font-size:14px}</style></head>"
-    "<body><div class='box'><h1>GhostDesk Sessions is locked</h1>"
-    "<p>Open <strong>GhostDesk Sessions.app</strong> or run <code>ghostdesk ui</code> in Terminal "
-    "to get a private access link. This page does not expose session data.</p></div></body></html>"
+    ".box{max-width:420px;padding:32px;text-align:center}"
+    "img{width:88px;height:88px;border-radius:24px;margin-bottom:18px;"
+    "box-shadow:0 18px 40px -18px rgba(138,162,255,.7)}"
+    "h1{font-size:22px;margin:0 0 10px}p{color:#8b93a5;line-height:1.6;margin:0;font-size:14px}"
+    "code{color:#c7d2fe;background:rgba(138,162,255,.12);padding:2px 6px;border-radius:6px}</style></head>"
+    "<body><div class='box'><img src='/assets/ghost.png' alt=''>"
+    "<h1>GhostDesk Sessions is locked</h1>"
+    "<p>Open <strong>GhostDesk Sessions.app</strong> or run <code>ghostdesk ui</code> "
+    "to get your private link.</p></div></body></html>"
 )
 
 CSP = (
@@ -67,6 +72,17 @@ CSP = (
 
 ENV_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+SAFE_ASSET_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+ASSET_MIME = {
+    "app.js": "application/javascript; charset=utf-8",
+    "style.css": "text/css; charset=utf-8",
+}
+IMAGE_MIME = {
+    ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+}
 
 
 def parse_env_file(path: Path) -> dict:
@@ -357,13 +373,24 @@ class SessionService:
         return 200, {"ok": True, "message": output[-600:]}
 
     # ---------- static assets ----------
-    def asset(self, name: str) -> bytes | None:
-        if name not in ("app.js", "style.css"):
-            return None
-        try:
-            return (self.asset_dir / name).read_bytes()
-        except OSError:
-            return None
+    def asset(self, name: str) -> tuple[bytes, str] | None:
+        if name in ASSET_MIME:
+            try:
+                return (self.asset_dir / name).read_bytes(), ASSET_MIME[name]
+            except OSError:
+                return None
+        if name.startswith("assets/"):
+            filename = name[len("assets/"):]
+            if not SAFE_ASSET_RE.match(filename) or ".." in filename:
+                return None
+            mime = IMAGE_MIME.get(Path(filename).suffix.lower())
+            if not mime:
+                return None
+            try:
+                return (self.asset_dir / "assets" / filename).read_bytes(), mime
+            except OSError:
+                return None
+        return None
 
     def render_index(self, token: str) -> bytes:
         try:
@@ -371,7 +398,6 @@ class SessionService:
         except OSError:
             page = "<!DOCTYPE html><title>GhostDesk Sessions</title><h1>GhostDesk Sessions UI files are missing.</h1>"
         page = page.replace("__GHOSTDESK_TOKEN__", html.escape(token, quote=True))
-        page = page.replace("__GHOSTDESK_VERSION__", html.escape(VERSION))
         return page.encode("utf-8")
 
 
@@ -436,7 +462,7 @@ class Handler(BaseHTTPRequestHandler):
             if not self._authorized(parsed, allow_query=True):
                 gate = GATE_HTML.encode("utf-8")
                 return self._send(403, gate, "text/html; charset=utf-8", {
-                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'",
                     "X-Frame-Options": "SAMEORIGIN",
                 })
             page = self.server.service.render_index(self.server.token)  # type: ignore[attr-defined]
@@ -444,12 +470,12 @@ class Handler(BaseHTTPRequestHandler):
                 "Content-Security-Policy": CSP,
                 "X-Frame-Options": "SAMEORIGIN",
             })
-        if route in ("/app.js", "/style.css"):
-            asset = self.server.service.asset(route.lstrip("/"))  # type: ignore[attr-defined]
-            if asset is None:
+        if route in ("/app.js", "/style.css") or route.startswith("/assets/"):
+            found = self.server.service.asset(route.lstrip("/"))  # type: ignore[attr-defined]
+            if found is None:
                 return self._send_json(404, {"ok": False, "error": "Not found"})
-            mime = "application/javascript; charset=utf-8" if route.endswith(".js") else "text/css; charset=utf-8"
-            return self._send(200, asset, mime)
+            data, mime = found
+            return self._send(200, data, mime)
         return self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802

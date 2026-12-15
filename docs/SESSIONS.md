@@ -62,7 +62,7 @@ ghostdesk --session general shutdown        # stop only Session 1; Session 2 kee
 | Session data (queue, jobs, workspace, display settings, env, logs) | `/Users/Shared/ghostdesk/sessions/<name>/` |
 | Default session | `/Users/Shared/ghostdesk/default_session` |
 | CLI | `~/.local/bin/ghostdesk` (symlink to `/Users/Shared/ghostdesk/bin/ghostdesk`) |
-| Session UI assets | `/Users/Shared/ghostdesk/ui/` |
+| Session UI assets (page, scripts, artwork) | `/Users/Shared/ghostdesk/ui/` |
 | Session Switcher app | `~/Applications/GhostDesk Sessions.app` |
 | UI access token (per run, mode 600) | `~/.ghostdesk_ui_token_<port>` |
 
@@ -96,18 +96,18 @@ If the UI server is already running on the port, `ghostdesk ui` reuses it. The a
 2. **Previews are read-only.** The app shows screenshots captured with `ghostdesk --session <name> peek` (a headless `screencapture` inside that session) plus output from `ghostdesk --session <name> status --json`. It never injects clicks or keystrokes, never opens apps, and never stops or starts jobs.
 3. **Previews refresh only while the UI is open and visible.** The dashboard polls `/api/sessions` every 2 seconds while a window is open and visible; polling pauses while the tab or window is hidden and resumes when it is visible again. The selected session is refreshed about every 2 seconds and the other session about every 6 seconds. Close the app or tab and the screenshot loop stops.
 4. **Only explicit buttons change anything:**
-   - **Open live view** runs `ghostdesk --session <name> view`: opens the real Screen Sharing viewer for that session. A session that is offline shows the button disabled.
-   - **Hide viewers** runs `ghostdesk hide`: hides Screen Sharing windows on your desktop. Both sessions keep running.
-   - **Set as default** runs `ghostdesk use <name>`: sets which session terminal commands use when `--session` is omitted.
+   - **Open screen** runs `ghostdesk --session <name> view`: opens the real Screen Sharing viewer for that session. A session that is offline shows the button disabled.
+   - **Hide screens** runs `ghostdesk hide`: hides Screen Sharing windows on your desktop. Both sessions keep running.
+   - **Make default** runs `ghostdesk use <name>`: sets which session terminal commands use when `--session` is omitted.
 5. **Local and token-protected.** The server binds `127.0.0.1` only (port `4780` by default). The dashboard, `/api/sessions`, preview images, and `POST` actions all require the per-run token (stored in a `0600` file in your home folder). Pages are served with a strict self-only Content Security Policy, and the server only ever runs fixed `ghostdesk` subcommands (`status --json`, `peek`, `view`, `hide`, `use`). Session IDs are validated against the session registry.
 6. **Closing does nothing harmful.** Closing the window or quitting the app leaves every session running. If the native app started the UI server itself, it terminates that server on quit; running sessions are unaffected. The browser fallback leaves the idle server process running, but it stops taking screenshots as soon as the tab stops polling (within a few seconds); kill that python3 process or log out if you want it gone sooner.
 
 ### Dashboard at a glance
 
-- **Sidebar:** one card per session with number badge, label, macOS user, live status dot, mini preview, viewer port, running job count, and a **Default** badge.
-- **Main stage:** large read-only preview of the selected session with a **READ-ONLY PREVIEW** badge, last-updated age, screenshot dimensions, and the three explicit action buttons.
-- **Details & Jobs:** online status, macOS user, virtual display, loopback tunnel, viewer state, sleep guard, job counts, workspace path, and each job's state, command, and PID.
-- If a session is offline, the stage explains how to start it: `ghostdesk --session <name> boot`.
+- **Picture cards:** one large live-preview card per session with a number badge, cute avatar, session name, **On/Off** pill, running-job count, and a **Default** star. The selected card grows and shows a **Viewing** badge. When a preview is not ready yet, or a session is offline, the card shows friendly artwork from `ui/assets/` instead of a blank box. If a screenshot fails, the card shows a small **Preview unavailable** chip while it retries, and the cards dim if the app loses its link to the UI server.
+- **Action dock:** the selected session's avatar and name, its **On/Off** pill, and the three explicit buttons: **Open screen**, **Hide screens**, and **Make default** (shown with a gold star and the label **Default** when that session is already the default).
+- **Read-only hint:** one short line under the dock says that clicking a session only looks at it. When the selected session is offline, this line shows the command to start it: `ghostdesk --session <name> boot`.
+- **More info:** an expandable panel with preview age and size, online status, macOS user, virtual display, loopback tunnel, viewer state, sleep guard, job counts, workspace folder, and each job's state, command, and PID.
 
 ## Troubleshooting
 
@@ -122,5 +122,5 @@ If the UI server is already running on the port, `ghostdesk ui` reuses it. The a
 | Dashboard says "UI link expired" | The server restarted and issued a new token. Reopen `GhostDesk Sessions.app` or run `ghostdesk ui`. |
 | A session folder cannot be read by its own session | Check the installer output: if the ACL was refused it prints a note and falls back to shared permissions. Re-run `./install.sh` on a local APFS volume for private folders. |
 | Port 4780 is already in use | Run `ghostdesk ui --port 4790` for the browser dashboard, or stop the other program using `lsof -iTCP:4780`. |
-| `Open live view` does nothing | Allow your terminal/app to control **System Events** in `System Settings -> Privacy & Security -> Automation`, and check that Remote Login and Screen Sharing are ON. |
+| `Open screen` does nothing | Allow your terminal/app to control **System Events** in `System Settings -> Privacy & Security -> Automation`, and check that Remote Login and Screen Sharing are ON. |
 | `./uninstall.sh` | Removes both runner LaunchAgents, the app, CLI, tunnel key, and `/Users/Shared/ghostdesk`. Both isolated macOS users are kept so their home folders are not deleted. |

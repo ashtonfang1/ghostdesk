@@ -446,6 +446,10 @@ build_sessions_app() {
   local macos_dir="$app_dir/Contents/MacOS"
   mkdir -p "$macos_dir" "$res_dir/ui"
   cp -R "$REPO_DIR/ui/"* "$res_dir/ui/"
+  rm -f "$res_dir/ui/assets/AppIcon.icns"
+  if [ -f "$REPO_DIR/ui/assets/AppIcon.icns" ]; then
+    cp "$REPO_DIR/ui/assets/AppIcon.icns" "$res_dir/AppIcon.icns"
+  fi
   cat > "$app_dir/Contents/Info.plist" << 'EOF_APP_PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -458,13 +462,15 @@ build_sessions_app() {
   <key>CFBundleIdentifier</key>
   <string>com.ghostdesk.sessions</string>
   <key>CFBundleVersion</key>
-  <string>3.2.0</string>
+  <string>3.3.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>3.2.0</string>
+  <string>3.3.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
   <string>GhostDeskSessions</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
   <key>LSMinimumSystemVersion</key>
   <string>12.0</string>
   <key>NSHighResolutionCapable</key>
@@ -535,4 +541,4 @@ if [ "$SINGLE_SESSION" -eq 0 ]; then
 fi
 echo "  3. ghostdesk hide"
 echo "  4. open -a 'GhostDesk Sessions'    (or run: ghostdesk ui)"
-echo "     The app previews every session. Browsing never changes a session until you click 'Open live view'."
+echo "     The app previews every session. Browsing never changes a session until you click 'Open screen'."

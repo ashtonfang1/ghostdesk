@@ -188,17 +188,17 @@ static NSString *const kUIBaseURL = @"http://127.0.0.1:4780";
     self.errorShown = YES;
     NSString *html =
         @"<!DOCTYPE html><html><head><meta charset='utf-8'><title>GhostDesk Sessions</title>"
-        "<style>body{margin:0;background:#0b0d12;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
+        "<style>body{margin:0;background:#080b13;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
         "display:flex;align-items:center;justify-content:center;height:100vh}"
-        ".box{max-width:540px;padding:36px;text-align:center}h1{font-size:22px;margin:0 0 12px}"
-        "p{color:#8b93a5;line-height:1.6;margin:0 0 22px;font-size:14px}"
-        "a{display:inline-block;background:#dbe4ff;color:#0b0d12;text-decoration:none;padding:10px 18px;"
-        "border-radius:10px;font-weight:600;font-size:14px}</style></head>"
-        "<body><div class='box'><h1>GhostDesk Sessions is not reachable</h1>"
-        "<p>The local preview server did not start. Make sure Python 3 is installed "
-        "(run <code>xcode-select --install</code> in Terminal) and that GhostDesk was installed "
-        "with <code>./install.sh</code>, then try again.</p>"
-        "<a href='http://127.0.0.1:4780/'>Try again</a></div></body></html>";
+        ".box{max-width:460px;padding:36px;text-align:center}.ghost{font-size:64px;line-height:1;margin-bottom:18px}"
+        "h1{font-size:22px;margin:0 0 12px}"
+        "p{color:#8b93a5;line-height:1.65;margin:0 0 20px;font-size:14px}"
+        "kbd{background:#1c2437;border:1px solid rgba(255,255,255,.18);border-radius:6px;padding:1px 6px;font-size:13px}"
+        "</style></head>"
+        "<body><div class='box'><div class='ghost'>👻</div><h1>GhostDesk Sessions is taking a break</h1>"
+        "<p>The local app server did not answer. Check that Python 3 is installed "
+        "and GhostDesk is set up, then press <kbd>⌘R</kbd> to try again.</p>"
+        "</div></body></html>";
     [self.webView loadHTMLString:html baseURL:nil];
 }
 
@@ -218,7 +218,17 @@ static NSString *const kUIBaseURL = @"http://127.0.0.1:4780";
 
 - (void)openInBrowser:(id)sender {
     (void)sender;
-    [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:[kUIBaseURL stringByAppendingString:@"/"]]];
+    NSString *token = [self currentToken];
+    NSString *urlString = [kUIBaseURL stringByAppendingString:@"/"];
+    if (token.length > 0) {
+        NSCharacterSet *allowed = [NSCharacterSet URLQueryAllowedCharacterSet];
+        NSString *encoded = [token stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+        urlString = [NSString stringWithFormat:@"%@/?token=%@", kUIBaseURL, encoded];
+    }
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
 }
 
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {

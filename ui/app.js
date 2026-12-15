@@ -5,15 +5,24 @@
   var tokenMeta = document.querySelector('meta[name="ghostdesk-token"]');
   var token = tokenMeta ? tokenMeta.getAttribute('content') || '' : '';
 
+  var SVG_LINE = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  var ICONS = {
+    star: '<svg ' + SVG_LINE + '><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z"/></svg>',
+    eye: '<svg ' + SVG_LINE + '><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>',
+    play: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7V5Z"/></svg>',
+  };
+
   var state = {
     sessions: [],
     selectedId: null,
-    busy: false,
+    busy: null,
     connected: false,
     serverOffset: 0,
     pollTimer: null,
     toastTimer: null,
   };
+
+  var cards = {};
 
   function $(id) {
     return document.getElementById(id);
@@ -21,23 +30,23 @@
 
   var els = {
     sessionList: $('session-list'),
-    sessionCount: $('session-count'),
-    stageNumber: $('stage-number'),
-    stageLabel: $('stage-label'),
-    stageSub: $('stage-sub'),
+    dockAvatar: $('dock-avatar'),
+    dockName: $('dock-name'),
+    dockStatus: $('dock-status'),
     btnHide: $('btn-hide'),
     btnUse: $('btn-use'),
+    btnUseLabel: $('btn-use-label'),
     btnView: $('btn-view'),
-    previewImg: $('preview-img'),
+    btnViewLabel: $('btn-view-label'),
     previewUpdated: $('preview-updated'),
     previewSize: $('preview-size'),
-    screenPlaceholder: $('screen-placeholder'),
-    placeholderTitle: $('placeholder-title'),
-    placeholderText: $('placeholder-text'),
     detailGrid: $('detail-grid'),
     jobsList: $('jobs-list'),
     jobsCount: $('jobs-count'),
     refreshState: $('refresh-state'),
+    refreshText: $('refresh-text'),
+    btnHideLabel: $('btn-hide-label'),
+    hintText: $('hint-text'),
     toast: $('toast'),
   };
 
@@ -48,6 +57,12 @@
     return node;
   }
 
+  function icon(name) {
+    var span = el('span', 'ico ico-' + name);
+    span.innerHTML = ICONS[name] || '';
+    return span;
+  }
+
   function selectedSession() {
     if (!state.sessions.length) return null;
     for (var i = 0; i < state.sessions.length; i++) {
@@ -56,9 +71,33 @@
     return null;
   }
 
+  function runningJobs(s) {
+    var count = 0;
+    (s.jobs || []).forEach(function (j) {
+      if (String(j.state || '').toUpperCase() === 'RUNNING') count += 1;
+    });
+    return count;
+  }
+
+  function isHackathon(s) {
+    return s.id === 'hackathontools';
+  }
+
+  function artFor(s) {
+    return isHackathon(s) ? '/assets/room-hackathon.svg' : '/assets/room-general.svg';
+  }
+
+  function avatarFor(s) {
+    return isHackathon(s) ? '/assets/avatar-hackathon.svg' : '/assets/avatar-general.svg';
+  }
+
+  function toneFor(s) {
+    return ((Number(s.number) || 1) - 1) % 2 === 1 ? 'tone-1' : 'tone-0';
+  }
+
   function viewerLabel(raw) {
     var v = String(raw || '').toUpperCase();
-    if (v.indexOf('HIDDEN') !== -1) return 'Hidden (zero windows)';
+    if (v.indexOf('HIDDEN') !== -1) return 'Hidden';
     if (v.indexOf('VISIBLE') !== -1) return 'Visible';
     if (v.indexOf('CLOSED') !== -1 || !v) return 'Closed';
     return String(raw);
@@ -74,172 +113,285 @@
     }, 4200);
   }
 
-  /* ---------- Sidebar ---------- */
+  /* ---------- Session cards ---------- */
 
-  function renderSessionList() {
-    var focusedId = document.activeElement && document.activeElement.dataset
-      ? document.activeElement.dataset.sessionId
-      : null;
-    els.sessionList.replaceChildren();
-    els.sessionCount.textContent = String(state.sessions.length);
-    if (!state.sessions.length) {
-      var empty = el('div', 'empty-card');
-      empty.append(
-        el('strong', null, 'No sessions found'),
-        el('span', null, 'Run install.sh from the GhostDesk repo to create Session 1 (general) and Session 2 (hackathontools).')
-      );
-      els.sessionList.append(empty);
-      return;
-    }
-    state.sessions.forEach(function (s) {
-      var card = el('button', 'session-card');
-      card.type = 'button';
-      card.dataset.sessionId = s.id;
-      if (s.id === state.selectedId) card.classList.add('selected');
-      if (!s.online) card.classList.add('offline');
-      card.setAttribute('aria-pressed', s.id === state.selectedId ? 'true' : 'false');
-
-      var thumb = el('div', 'card-thumb');
-      if (s.online && s.preview && s.preview.available) {
-        var img = el('img', 'card-thumb-img');
-        img.alt = '';
-        img.draggable = false;
-        img.src = s.preview.url;
-        thumb.append(img);
-      } else {
-        thumb.append(el('span', 'card-thumb-text', s.online ? 'Starting…' : 'Offline'));
-      }
-      var accent = (Number(s.number) - 1) % 2 === 1 ? 'accent-1' : 'accent-0';
-      thumb.append(el('span', 'card-number ' + accent, s.number));
-      if (s.default) thumb.append(el('span', 'card-default', 'Default'));
-
-      var body = el('div', 'card-body');
-      var titleRow = el('div', 'card-title-row');
-      titleRow.append(el('span', 'card-title', s.label));
-      var status = el('span', 'card-status');
-      status.append(el('span', 'status-dot' + (s.online ? ' online' : '')));
-      status.append(document.createTextNode(s.online ? 'Running' : 'Offline'));
-      titleRow.append(status);
-      body.append(titleRow);
-      body.append(el('span', 'card-sub', 'Session ' + s.number + ' · user ' + s.user));
-      var foot = el('div', 'card-foot');
-      foot.append(el('span', 'card-meta', 'Viewer :' + s.tunnel_port));
-      var running = 0;
-      (s.jobs || []).forEach(function (j) {
-        if (String(j.state || '').toUpperCase() === 'RUNNING') running += 1;
-      });
-      foot.append(el('span', 'card-meta', running ? running + ' job' + (running === 1 ? '' : 's') + ' running' : 'No jobs running'));
-      body.append(foot);
-
-      card.append(thumb, body);
-      card.addEventListener('click', function () {
-        selectSession(s.id);
-      });
-      els.sessionList.append(card);
-      if (focusedId && focusedId === s.id) {
-        try { card.focus({ preventScroll: true }); } catch (err) { /* older webviews */ }
-      }
-    });
+  function setWaitState(c, mode) {
+    var isError = mode === 'error';
+    c.wait.classList.toggle('is-error', isError);
+    c.waitDot.hidden = isError;
+    c.waitText.textContent = isError ? 'Preview unavailable' : 'Peeking…';
   }
 
-  /* ---------- Stage ---------- */
+  function makeCard(s) {
+    var card = el('button', 'session-card');
+    card.type = 'button';
+    card.dataset.sessionId = s.id;
 
-  function updateAgeLabel() {
+    var media = el('span', 'card-media');
+    var art = el('img', 'card-art');
+    art.alt = '';
+    art.draggable = false;
+    art.src = artFor(s);
+    var shot = el('img', 'card-shot');
+    shot.alt = '';
+    shot.draggable = false;
+    shot.hidden = true;
+    var shade = el('span', 'card-shade');
+    shade.setAttribute('aria-hidden', 'true');
+
+    var top = el('span', 'card-top');
+    var num = el('span', 'card-number');
+    var badges = el('span', 'card-badges');
+    var def = el('span', 'badge badge-default');
+    def.hidden = true;
+    def.append(icon('star'), document.createTextNode('Default'));
+    var stat = el('span', 'badge badge-status');
+    var statDot = el('span', 'status-dot');
+    var statText = el('span', 'badge-status-text');
+    stat.append(statDot, statText);
+    badges.append(def, stat);
+    top.append(num, badges);
+
+    var wait = el('span', 'card-wait');
+    wait.hidden = true;
+    var waitDot = el('span', 'wait-dot');
+    var waitText = el('span', null, 'Peeking…');
+    wait.append(waitDot, waitText);
+
+    var bottom = el('span', 'card-bottom');
+    var avatar = el('img', 'card-avatar');
+    avatar.alt = '';
+    avatar.draggable = false;
+    avatar.src = avatarFor(s);
+    var names = el('span', 'card-names');
+    var name = el('span', 'card-name');
+    var job = el('span', 'card-job');
+    job.hidden = true;
+    var jobText = el('span');
+    job.append(icon('play'), jobText);
+    names.append(name, job);
+    var looking = el('span', 'card-looking');
+    looking.append(icon('eye'), document.createTextNode('Viewing'));
+    bottom.append(avatar, names, looking);
+
+    media.append(art, shot, shade, top, wait, bottom);
+    card.append(media);
+
+    var ref = {
+      card: card,
+      art: art,
+      shot: shot,
+      num: num,
+      def: def,
+      stat: stat,
+      statText: statText,
+      wait: wait,
+      waitDot: waitDot,
+      waitText: waitText,
+      avatar: avatar,
+      name: name,
+      job: job,
+      jobText: jobText,
+      shotError: '',
+    };
+
+    shot.addEventListener('load', function () {
+      ref.shotError = '';
+      if (state.selectedId === s.id) updatePreviewMeta();
+    });
+    shot.addEventListener('error', function () {
+      ref.shotError = shot.dataset.src || '';
+      shot.hidden = true;
+      ref.wait.hidden = false;
+      setWaitState(ref, 'error');
+    });
+    card.addEventListener('click', function () {
+      selectSession(s.id);
+    });
+
+    return ref;
+  }
+
+  function updateCard(c, s) {
+    var selected = s.id === state.selectedId;
+    c.card.className = 'session-card ' + toneFor(s) + (selected ? ' selected' : '') + (s.online ? '' : ' offline');
+    c.card.setAttribute('aria-pressed', selected ? 'true' : 'false');
+    c.card.setAttribute('aria-label', s.label + ', ' + (s.online ? 'running' : 'offline') + (selected ? ', viewing' : ''));
+    c.num.textContent = String(s.number);
+    c.name.textContent = s.label;
+
+    var avatar = avatarFor(s);
+    if (c.avatar.dataset.src !== avatar) {
+      c.avatar.dataset.src = avatar;
+      c.avatar.src = avatar;
+    }
+    var art = artFor(s);
+    if (c.art.dataset.src !== art) {
+      c.art.dataset.src = art;
+      c.art.src = art;
+    }
+
+    c.stat.className = 'badge badge-status ' + (s.online ? 'on' : 'off');
+    c.statText.textContent = s.online ? 'On' : 'Off';
+    c.def.hidden = !s.default;
+
+    var running = runningJobs(s);
+    c.job.hidden = running === 0;
+    if (running) c.jobText.textContent = running + (running === 1 ? ' job' : ' jobs');
+
+    var pv = s.preview || {};
+    var shotFailed = Boolean(pv.url && c.shotError === pv.url);
+    var hasShot = Boolean(s.online && pv.available && pv.url && !pv.error && !shotFailed);
+    if (hasShot) {
+      if (c.shotError && c.shotError !== pv.url) c.shotError = '';
+      if (c.shot.dataset.src !== pv.url) {
+        c.shot.dataset.src = pv.url;
+        c.shot.src = pv.url;
+      }
+      c.shot.hidden = false;
+      c.wait.hidden = true;
+    } else {
+      c.shot.hidden = true;
+      if (!shotFailed) {
+        delete c.shot.dataset.src;
+        c.shot.removeAttribute('src');
+      }
+      c.wait.hidden = !s.online;
+      if (s.online) setWaitState(c, (pv.error || shotFailed) ? 'error' : 'loading');
+    }
+  }
+
+  function buildEmpty() {
+    var empty = el('div', 'empty');
+    var img = el('img');
+    img.src = '/assets/ghost.png';
+    img.alt = '';
+    var title = el('strong');
+    var text = el('span');
+    empty.append(img, title, text);
+    return empty;
+  }
+
+  function updateEmpty(empty) {
+    var title = empty.querySelector('strong');
+    var text = empty.querySelector('span');
+    if (state.connected) {
+      title.textContent = 'No sessions yet';
+      text.textContent = 'Run ./install.sh in the GhostDesk folder to set up your two sessions.';
+    } else {
+      title.textContent = 'Looking for sessions…';
+      text.textContent = 'Talking to GhostDesk on this Mac.';
+    }
+  }
+
+  function renderSessions() {
+    var seen = {};
+    var index = 0;
+    state.sessions.forEach(function (s) {
+      seen[s.id] = true;
+      var c = cards[s.id];
+      if (!c) {
+        c = makeCard(s);
+        cards[s.id] = c;
+      }
+      updateCard(c, s);
+      var at = els.sessionList.children[index];
+      if (at !== c.card) els.sessionList.insertBefore(c.card, at || null);
+      index += 1;
+    });
+    Object.keys(cards).forEach(function (id) {
+      if (!seen[id]) {
+        var stale = cards[id].card;
+        if (stale.parentNode) stale.parentNode.removeChild(stale);
+        delete cards[id];
+      }
+    });
+
+    var empty = els.sessionList.querySelector('.empty');
+    if (!state.sessions.length) {
+      if (!empty) {
+        empty = buildEmpty();
+        els.sessionList.append(empty);
+      }
+      updateEmpty(empty);
+    } else if (empty) {
+      empty.remove();
+    }
+  }
+
+  /* ---------- Action dock ---------- */
+
+  function renderDock() {
+    var busy = state.busy;
+    var s = selectedSession();
+    if (!s) {
+      var ghost = '/assets/ghost.png';
+      if (els.dockAvatar.dataset.src !== ghost) {
+        els.dockAvatar.dataset.src = ghost;
+        els.dockAvatar.src = ghost;
+      }
+      els.dockName.textContent = state.connected ? 'No session' : '…';
+      els.dockStatus.hidden = true;
+      els.btnView.disabled = true;
+      els.btnViewLabel.textContent = 'Open screen';
+      els.btnUse.disabled = true;
+      els.btnUse.classList.remove('is-default');
+      els.btnUseLabel.textContent = 'Make default';
+      els.btnHide.disabled = true;
+      els.btnHideLabel.textContent = 'Hide screens';
+      return;
+    }
+
+    var avatar = avatarFor(s);
+    if (els.dockAvatar.dataset.src !== avatar) {
+      els.dockAvatar.dataset.src = avatar;
+      els.dockAvatar.src = avatar;
+    }
+    els.dockName.textContent = s.label;
+    els.dockStatus.hidden = false;
+    els.dockStatus.className = 'status-pill ' + (s.online ? 'on' : 'off');
+    els.dockStatus.textContent = s.online ? 'On' : 'Off';
+
+    var busyHere = busy && busy.id === s.id ? busy.action : '';
+    els.btnView.disabled = Boolean(busy) || !s.online;
+    els.btnViewLabel.textContent = busyHere === 'view' ? 'Opening…' : 'Open screen';
+    els.btnUse.disabled = Boolean(busy) || Boolean(s.default);
+    els.btnUse.classList.toggle('is-default', Boolean(s.default));
+    els.btnUseLabel.textContent = s.default ? 'Default' : (busyHere === 'use' ? 'Setting…' : 'Make default');
+    els.btnHide.disabled = Boolean(busy) || !state.sessions.length;
+    els.btnHideLabel.textContent = busyHere === 'hide' ? 'Hiding…' : 'Hide screens';
+  }
+
+  /* ---------- Preview info, details, jobs ---------- */
+
+  function updatePreviewMeta() {
     var s = selectedSession();
     if (!s) {
       els.previewUpdated.textContent = 'No preview yet';
+      els.previewSize.textContent = '–';
       return;
+    }
+    var c = cards[s.id];
+    if (c && c.shot && !c.shot.hidden && c.shot.naturalWidth) {
+      els.previewSize.textContent = c.shot.naturalWidth + '×' + c.shot.naturalHeight;
+    } else {
+      els.previewSize.textContent = '–';
     }
     if (!s.online) {
-      els.previewUpdated.textContent = 'Session offline';
+      els.previewUpdated.textContent = 'Session is offline';
       return;
     }
-    if (!s.preview || !s.preview.available) {
-      els.previewUpdated.textContent = 'No preview yet';
+    var pv = s.preview || {};
+    if (!pv.available || !pv.url || pv.error) {
+      els.previewUpdated.textContent = pv.error ? 'Preview unavailable: ' + pv.error : 'No preview yet';
       return;
     }
     var nowServer = Date.now() / 1000 + state.serverOffset;
-    var age = Math.max(0, nowServer - (s.preview.updated_at || 0));
-    if (age < 2) els.previewUpdated.textContent = 'Updated just now';
-    else if (age < 60) els.previewUpdated.textContent = 'Updated ' + Math.floor(age) + 's ago';
-    else els.previewUpdated.textContent = 'Updated ' + Math.floor(age / 60) + 'm ago';
+    var age = Math.max(0, nowServer - (pv.updated_at || 0));
+    if (age < 2) els.previewUpdated.textContent = 'Preview updated just now';
+    else if (age < 60) els.previewUpdated.textContent = 'Preview updated ' + Math.floor(age) + 's ago';
+    else els.previewUpdated.textContent = 'Preview updated ' + Math.floor(age / 60) + 'm ago';
   }
-
-  function renderStage() {
-    var s = selectedSession();
-    if (!s) {
-      els.stageNumber.textContent = '–';
-      els.stageNumber.className = 'stage-number accent-0';
-      els.stageLabel.textContent = state.connected ? 'No sessions yet' : 'Loading…';
-      els.stageSub.textContent = state.connected
-        ? 'Waiting for Session 1 (general) and Session 2 (hackathontools)'
-        : 'Reading session registry';
-      els.btnView.disabled = true;
-      els.btnUse.disabled = true;
-      els.btnHide.disabled = true;
-      els.previewImg.hidden = true;
-      els.previewImg.removeAttribute('src');
-      delete els.previewImg.dataset.url;
-      delete els.previewImg.dataset.session;
-      els.screenPlaceholder.hidden = false;
-      els.placeholderTitle.textContent = state.connected ? 'No sessions found' : 'Waiting for status…';
-      els.placeholderText.textContent = state.connected
-        ? 'Run install.sh from the GhostDesk repo to create Session 1 (general) and Session 2 (hackathontools).'
-        : 'Connecting to the local GhostDesk service.';
-      els.previewUpdated.textContent = 'No preview yet';
-      els.previewSize.textContent = '–';
-      renderDetails(null);
-      renderJobs(null);
-      return;
-    }
-
-    var accent = (Number(s.number) - 1) % 2 === 1 ? 'accent-1' : 'accent-0';
-    els.stageNumber.textContent = String(s.number);
-    els.stageNumber.className = 'stage-number ' + accent;
-    els.stageLabel.textContent = s.label;
-    els.stageSub.textContent = 'Session ' + s.number + ' · macOS user ' + s.user + ' · viewer :' + s.tunnel_port;
-    els.btnView.disabled = state.busy || !s.online;
-    els.btnView.textContent = state.busy ? 'Working…' : 'Open live view';
-    els.btnUse.disabled = state.busy || Boolean(s.default);
-    els.btnUse.textContent = s.default ? 'Default session' : 'Set as default';
-    els.btnHide.disabled = state.busy || !state.sessions.length;
-
-    var pv = s.preview || {};
-    if (s.online && pv.available && pv.url && !pv.error) {
-      if (els.previewImg.dataset.session !== s.id) {
-        els.previewImg.dataset.session = s.id;
-        delete els.previewImg.dataset.url;
-      }
-      if (els.previewImg.dataset.url !== pv.url) {
-        els.previewImg.dataset.url = pv.url;
-        els.previewImg.src = pv.url;
-      }
-      els.previewImg.hidden = false;
-      els.screenPlaceholder.hidden = true;
-    } else {
-      els.previewImg.hidden = true;
-      els.previewImg.removeAttribute('src');
-      delete els.previewImg.dataset.url;
-      delete els.previewImg.dataset.session;
-      els.previewSize.textContent = '–';
-      els.screenPlaceholder.hidden = false;
-      if (!s.online) {
-        els.placeholderTitle.textContent = s.label + ' is offline';
-        els.placeholderText.textContent = 'Start this session from Terminal with: ghostdesk --session ' + s.id + ' boot';
-      } else if (pv.error) {
-        els.placeholderTitle.textContent = 'Preview temporarily unavailable';
-        els.placeholderText.textContent = pv.error;
-      } else {
-        els.placeholderTitle.textContent = 'Connecting read-only preview…';
-        els.placeholderText.textContent = 'Taking a headless screenshot with ghostdesk peek. This does not touch the session.';
-      }
-    }
-    updateAgeLabel();
-    renderDetails(s);
-    renderJobs(s);
-  }
-
-  /* ---------- Details ---------- */
 
   function detailTile(label, value, options) {
     var opts = options || {};
@@ -258,23 +410,20 @@
   function renderDetails(s) {
     els.detailGrid.replaceChildren();
     if (!s) {
-      els.detailGrid.append(el('p', 'detail-empty', 'Session details will appear here once the GhostDesk service is reachable.'));
+      els.detailGrid.append(el('p', 'detail-empty', 'Session details show up here once GhostDesk is reachable.'));
       return;
     }
     var jobs = s.jobs || [];
-    var running = 0;
-    jobs.forEach(function (j) {
-      if (String(j.state || '').toUpperCase() === 'RUNNING') running += 1;
-    });
+    var running = runningJobs(s);
     els.detailGrid.append(
       detailTile('Status', s.online ? 'Running' : 'Offline', { dot: s.online }),
-      detailTile('macOS user', s.user, { mono: true }),
-      detailTile('Virtual display', s.online ? (s.display || 'Active') : 'Offline'),
-      detailTile('Loopback tunnel', s.tunnel ? '127.0.0.1:' + s.tunnel_port + ' → 5900' : 'Stopped', { dot: s.tunnel }),
+      detailTile('User', s.user, { mono: true }),
+      detailTile('Screen', s.online ? (s.display || 'Active') : 'Offline'),
+      detailTile('Live link', s.tunnel ? '127.0.0.1:' + s.tunnel_port + ' → 5900' : 'Stopped', { dot: s.tunnel }),
       detailTile('Viewer window', viewerLabel(s.viewer), { dot: String(s.viewer || '').toUpperCase().indexOf('VISIBLE') !== -1 }),
       detailTile('Sleep guard', s.sleep_guard ? 'On' : 'Off', { dot: s.sleep_guard }),
       detailTile('Jobs running', running + ' of ' + jobs.length),
-      detailTile('Workspace', s.workspace, { mono: true, title: s.workspace })
+      detailTile('Folder', s.workspace, { mono: true, title: s.workspace })
     );
   }
 
@@ -283,7 +432,7 @@
     var jobs = (s && s.jobs) || [];
     els.jobsCount.textContent = String(jobs.length);
     if (!jobs.length) {
-      els.jobsList.append(el('p', 'jobs-empty', 'No jobs configured for this session yet.'));
+      els.jobsList.append(el('p', 'jobs-empty', 'No jobs set up for this session yet.'));
       return;
     }
     jobs.forEach(function (job) {
@@ -304,9 +453,23 @@
     });
   }
 
+  function updateHint() {
+    var s = selectedSession();
+    if (s && !s.online) {
+      els.hintText.textContent = 'This session is off. Start it in Terminal: ghostdesk --session ' + s.id + ' boot';
+    } else {
+      els.hintText.textContent = 'Clicking a session only looks at it. Nothing changes until you press a button.';
+    }
+  }
+
   function renderAll() {
-    renderSessionList();
-    renderStage();
+    renderSessions();
+    renderDock();
+    updateHint();
+    var s = selectedSession();
+    renderDetails(s);
+    renderJobs(s);
+    updatePreviewMeta();
   }
 
   /* ---------- Data flow ---------- */
@@ -327,7 +490,11 @@
       headers: { 'X-GhostDesk-Token': token },
     })
       .then(function (res) {
-        if (res.status === 403) throw new Error('UI link expired – reopen GhostDesk Sessions');
+        if (res.status === 403) {
+          var denied = new Error('UI link expired – reopen GhostDesk Sessions');
+          denied.friendly = 'Link expired – reopen the app';
+          throw denied;
+        }
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       })
@@ -342,14 +509,21 @@
           state.sessions.forEach(function (s) { if (!def && s.default) def = s; });
           state.selectedId = def ? def.id : (state.sessions[0] ? state.sessions[0].id : null);
         }
-        els.refreshState.textContent = 'Live · read-only';
-        els.refreshState.classList.remove('offline');
+        els.refreshState.className = 'live-pill';
+        els.refreshText.textContent = 'Live · read-only';
+        els.refreshState.title = 'Previews refresh only while this window is visible.';
+        els.sessionList.classList.remove('is-stale');
         renderAll();
       })
       .catch(function (err) {
         state.connected = false;
-        els.refreshState.textContent = (err && err.message) || 'UI server offline – retrying';
-        els.refreshState.classList.add('offline');
+        els.refreshState.className = 'live-pill offline';
+        els.refreshText.textContent = (err && err.friendly) || 'Reconnecting…';
+        els.refreshState.title = (err && err.message) || 'UI server offline – retrying';
+        els.sessionList.classList.add('is-stale');
+        renderSessions();
+        renderDock();
+        updateHint();
       })
       .finally(schedulePoll);
   }
@@ -364,8 +538,8 @@
   function runAction(action) {
     var s = selectedSession();
     if (!s || state.busy) return;
-    state.busy = true;
-    renderStage();
+    state.busy = { action: action, id: s.id };
+    renderDock();
     fetch('/api/sessions/' + encodeURIComponent(s.id) + '/action', {
       method: 'POST',
       headers: {
@@ -380,16 +554,17 @@
           return data;
         });
       })
-      .then(function (data) {
-        if (action === 'view') showToast('Opening live view for ' + s.label + '… ' + (data.message || ''), false);
-        else if (action === 'hide') showToast('Viewers hidden. All sessions keep running.', false);
-        else if (action === 'use') showToast(s.label + ' is now the default session for terminal commands.', false);
+      .then(function () {
+        if (action === 'view') showToast('Opening ' + s.label + '…', false);
+        else if (action === 'hide') showToast('Screens hidden. Your sessions keep running.', false);
+        else if (action === 'use') showToast(s.label + ' is now the default session.', false);
       })
       .catch(function (err) {
-        showToast(err && err.message ? err.message : 'Action failed', true);
+        showToast(err && err.message ? err.message : 'Something went wrong. Please try again.', true);
       })
       .finally(function () {
-        state.busy = false;
+        state.busy = null;
+        renderDock();
         refresh();
       });
   }
@@ -399,22 +574,6 @@
   els.btnView.addEventListener('click', function () { runAction('view'); });
   els.btnHide.addEventListener('click', function () { runAction('hide'); });
   els.btnUse.addEventListener('click', function () { runAction('use'); });
-
-  els.previewImg.addEventListener('load', function () {
-    if (els.previewImg.naturalWidth) {
-      els.previewSize.textContent = els.previewImg.naturalWidth + '×' + els.previewImg.naturalHeight;
-    }
-  });
-
-  els.previewImg.addEventListener('error', function () {
-    if (!els.previewImg.hidden) {
-      els.previewImg.hidden = true;
-      els.screenPlaceholder.hidden = false;
-      els.placeholderTitle.textContent = 'Preview will retry';
-      els.placeholderText.textContent = 'The screenshot could not be loaded. The session itself is not affected.';
-      els.previewSize.textContent = '–';
-    }
-  });
 
   document.addEventListener('keydown', function (e) {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -429,11 +588,12 @@
       }
       return;
     }
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
       if (!state.sessions.length) return;
       var idx = -1;
       state.sessions.forEach(function (s, i) { if (s.id === state.selectedId) idx = i; });
-      idx = e.key === 'ArrowDown'
+      var forward = e.key === 'ArrowDown' || e.key === 'ArrowRight';
+      idx = forward
         ? (idx + 1) % state.sessions.length
         : (idx - 1 + state.sessions.length) % state.sessions.length;
       selectSession(state.sessions[idx].id);
@@ -445,7 +605,7 @@
     if (!document.hidden) refresh();
   });
 
-  setInterval(updateAgeLabel, 1000);
+  setInterval(updatePreviewMeta, 1000);
   renderAll();
   refresh();
 })();

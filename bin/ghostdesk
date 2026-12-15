@@ -2,7 +2,7 @@
 # GhostDesk Primary-Profile CLI Controller
 # Operates a completely separate macOS background virtual monitor & multi-job Aqua workspace.
 
-GHOSTDESK_VERSION="3.2.0"
+GHOSTDESK_VERSION="3.3.0"
 GLOBAL_DIR="/Users/Shared/ghostdesk"
 SESSIONS_DIR="$GLOBAL_DIR/sessions"
 VDISPLAY_BIN="$GLOBAL_DIR/bin/vdisplay"

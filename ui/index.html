@@ -5,106 +5,82 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="ghostdesk-token" content="__GHOSTDESK_TOKEN__">
   <title>GhostDesk Sessions</title>
+  <link rel="icon" type="image/png" href="/assets/ghost.png">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <div class="app">
-    <aside class="sidebar">
-      <header class="brand">
-        <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="2.5" y="4" width="13" height="10" rx="2"></rect>
-            <path d="M6 18h6"></path>
-            <rect x="15" y="9" width="6.5" height="11" rx="1.6"></rect>
-          </svg>
+    <header class="topbar">
+      <div class="brand">
+        <img class="brand-mark" src="/assets/ghost.png" alt="" draggable="false">
+        <div class="brand-text">
+          <span class="brand-name">GhostDesk</span>
+          <span class="brand-tag">Pick a session to peek at it</span>
         </div>
-        <div>
-          <div class="brand-name">GhostDesk</div>
-          <div class="brand-sub">Sessions</div>
-        </div>
-      </header>
-
-      <div class="sidebar-heading">
-        <span>Isolated sessions</span>
-        <span id="session-count" class="count-pill">–</span>
       </div>
-      <nav id="session-list" class="session-list" aria-label="Sessions"></nav>
-
-      <div class="sidebar-note">
-        <span class="note-dot" aria-hidden="true"></span>
-        <p>Selecting a card only changes this window. A running session stays untouched until you press <strong>Open live view</strong>, <strong>Hide viewers</strong>, or <strong>Set as default</strong>.</p>
-      </div>
-
-      <footer class="sidebar-foot">
-        <span>GhostDesk UI v__GHOSTDESK_VERSION__</span>
-        <span id="refresh-state" class="refresh-state">Connecting…</span>
-      </footer>
-    </aside>
+      <span id="refresh-state" class="live-pill waiting" title="Previews refresh only while this window is visible.">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="refresh-text">Connecting…</span>
+      </span>
+    </header>
 
     <main class="main">
-      <header class="topbar">
-        <div class="topbar-title">
-          <span id="stage-number" class="stage-number accent-0">1</span>
-          <div class="topbar-text">
-            <h1 id="stage-label">Loading…</h1>
-            <p id="stage-sub" class="stage-sub">Reading session registry</p>
-          </div>
-        </div>
-        <div class="topbar-actions">
-          <button id="btn-hide" class="btn btn-ghost" type="button" disabled>Hide viewers</button>
-          <button id="btn-use" class="btn btn-ghost" type="button" disabled>Set as default</button>
-          <button id="btn-view" class="btn btn-primary" type="button" disabled>Open live view</button>
-        </div>
-      </header>
-
-      <section class="stage" aria-label="Read-only session preview">
-        <div class="stage-frame">
-          <div class="frame-bar">
-            <div class="frame-pill readonly">
-              <span class="pill-dot" aria-hidden="true"></span>
-              READ-ONLY PREVIEW
-            </div>
-            <div class="frame-meta">
-              <span id="preview-updated">No preview yet</span>
-              <span class="meta-sep" aria-hidden="true">•</span>
-              <span id="preview-size">–</span>
-            </div>
-          </div>
-          <div class="screen">
-            <img id="preview-img" class="preview-img" alt="Read-only preview of the selected session monitor" hidden>
-            <div id="screen-placeholder" class="screen-placeholder">
-              <div class="placeholder-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                  <rect x="2.5" y="4" width="19" height="13" rx="2"></rect>
-                  <path d="M8 21h8M12 17v4"></path>
-                </svg>
-              </div>
-              <h2 id="placeholder-title">Waiting for status…</h2>
-              <p id="placeholder-text">Connecting to the local GhostDesk service.</p>
-            </div>
-          </div>
-        </div>
-        <p class="stage-caption">
-          <span class="caption-lock" aria-hidden="true">
-            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="11" width="16" height="10" rx="2"></rect>
-              <path d="M8 11V7a4 4 0 0 1 8 0v4"></path>
-            </svg>
-          </span>
-          <span>Previews are headless screenshots taken with <code>ghostdesk peek</code> and refresh only while this window is open. Live screen sharing starts only when you press <strong>Open live view</strong>. Press <kbd>1</kbd> or <kbd>2</kbd> to switch cards.</span>
-        </p>
+      <section class="rooms-wrap" aria-label="Sessions">
+        <div id="session-list" class="rooms"></div>
       </section>
 
-      <section class="details">
-        <div class="detail-grid" id="detail-grid"></div>
-        <div class="jobs-panel">
-          <div class="panel-head">
-            <h2>Jobs</h2>
-            <span id="jobs-count" class="count-pill">0</span>
+      <section class="dock" aria-label="Actions for the selected session">
+        <div class="dock-who">
+          <img id="dock-avatar" class="dock-avatar" src="/assets/ghost.png" alt="" draggable="false">
+          <div class="dock-text">
+            <span class="dock-eyebrow">Looking at</span>
+            <span id="dock-name" class="dock-name">…</span>
           </div>
-          <div id="jobs-list" class="jobs-list"></div>
+          <span id="dock-status" class="status-pill off" hidden>Off</span>
+        </div>
+        <div class="dock-actions">
+          <button id="btn-hide" class="btn" type="button" disabled title="Hide the live screen windows. Sessions keep running.">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.2A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.3 4.2"/><path d="M6.2 6.9A17 17 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
+            <span id="btn-hide-label">Hide screens</span>
+          </button>
+          <button id="btn-use" class="btn" type="button" disabled title="Make this session the default for terminal commands.">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z"/></svg>
+            <span id="btn-use-label">Make default</span>
+          </button>
+          <button id="btn-view" class="btn btn-primary" type="button" disabled title="Open the live screen window for this session.">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.6"/><path d="M8 21h8M12 17v4"/><path d="M10.4 8.1l4.2 2.9-4.2 2.9V8.1Z" fill="currentColor" stroke="none"/></svg>
+            <span id="btn-view-label">Open screen</span>
+          </button>
         </div>
       </section>
+
+      <p class="hint">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.6"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>
+        <span id="hint-text">Clicking a session only looks at it. Nothing changes until you press a button.</span>
+      </p>
+
+      <details class="more">
+        <summary>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"/></svg>
+          <span>More info</span>
+          <span class="more-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
+        </summary>
+        <div class="more-body">
+          <div class="more-meta">
+            <span id="preview-updated">No preview yet</span>
+            <span class="dot-sep" aria-hidden="true">·</span>
+            <span id="preview-size">–</span>
+          </div>
+          <div class="detail-grid" id="detail-grid"></div>
+          <div class="jobs-panel">
+            <div class="panel-head">
+              <h2>Jobs</h2>
+              <span id="jobs-count" class="count-pill">0</span>
+            </div>
+            <div id="jobs-list" class="jobs-list"></div>
+          </div>
+        </div>
+      </details>
     </main>
   </div>
 

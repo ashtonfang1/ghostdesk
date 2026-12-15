@@ -68,8 +68,8 @@ How it works:
 
 ### Session Switcher App & Safe Switching
 
-- **Zero-impact browsing.** `GhostDesk Sessions.app` (installed to `~/Applications`) shows both sessions side by side with live read-only previews taken by `ghostdesk --session <name> peek`. Selecting a card only changes the app window — nothing is typed, clicked, stopped, or started in either session.
-- **Explicit actions only.** A session is touched only when you press **Open live view** (opens the real Screen Sharing viewer for that session), **Hide viewers**, or **Set as default**. Closing the app leaves both sessions running.
+- **Zero-impact browsing.** `GhostDesk Sessions.app` (installed to `~/Applications`) shows both sessions as big picture cards with live read-only previews taken by `ghostdesk --session <name> peek`. Selecting a card only changes the app window — nothing is typed, clicked, stopped, or started in either session.
+- **Explicit actions only.** A session is touched only when you press **Open screen** (opens the real Screen Sharing viewer for that session), **Hide screens**, or **Make default**. Closing the app leaves both sessions running.
 - **Local and token-protected.** The UI server (`ui/session_ui_server.py`, Python 3 standard library only) listens on `127.0.0.1:4780` and requires a per-run token for the dashboard, status, previews, and button actions. The token lives in a `0600` file in your home folder (`~/.ghostdesk_ui_token_<port>`). Previews pause when the window is hidden or closed; the selected session refreshes about every 2 seconds and the other about every 6 seconds.
 
 For a deeper dive, read [`docs/CONTEXT.md`](docs/CONTEXT.md) and [`docs/SESSIONS.md`](docs/SESSIONS.md).
@@ -163,7 +163,7 @@ ghostdesk env set GITHUB_TOKEN=ghp_xxx
 open -a "GhostDesk Sessions"      # or: ghostdesk ui
 ```
 
-The app previews both sessions with read-only screenshots and lets you switch cards freely. Nothing in a running session changes until you press **Open live view**, **Hide viewers**, or **Set as default**. Closing the app leaves both sessions running. See [`docs/SESSIONS.md`](docs/SESSIONS.md).
+The app previews both sessions with big read-only picture cards and lets you switch cards freely. Nothing in a running session changes until you press **Open screen**, **Hide screens**, or **Make default**. Closing the app leaves both sessions running. See [`docs/SESSIONS.md`](docs/SESSIONS.md).
 
 ---
 

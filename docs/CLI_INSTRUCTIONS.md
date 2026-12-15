@@ -46,9 +46,9 @@ ghostdesk ui                    # same dashboard from Terminal (http://127.0.0.1
 ghostdesk ui --no-open          # server only
 ```
 
-- Cards in the sidebar preview each session using read-only screenshots from `ghostdesk peek` and status from `ghostdesk status --json`.
+- Picture cards show each session using read-only screenshots from `ghostdesk peek` and status from `ghostdesk status --json`. The selected card grows and shows a **Viewing** badge; the others stay one click away.
 - Clicking a card, pressing `1`/`2`, or using the arrow keys only changes what the dashboard shows. No action request is sent, and nothing in either session is clicked, typed into, stopped, or started.
-- Only the buttons change anything: **Open live view** (`ghostdesk --session <name> view`), **Hide viewers** (`ghostdesk hide`), and **Set as default** (`ghostdesk use <name>`).
+- Only the buttons in the action dock change anything: **Open screen** (`ghostdesk --session <name> view`), **Hide screens** (`ghostdesk hide`), and **Make default** (`ghostdesk use <name>`). Technical details and job commands live under **More info**.
 - Previews refresh only while the dashboard is open and visible: the selected session about every 2 seconds, the other about every 6 seconds. Closing the app leaves sessions running; if the native app started the UI server, it stops that server on quit.
 - The UI server requires a per-run token for the dashboard, status, previews, and actions. It writes the token to `~/.ghostdesk_ui_token_<port>` (mode `600`); `ghostdesk ui` and the app open the private `?token=...` link. Opening `http://127.0.0.1:4780/` directly shows a locked page.
 
@@ -203,13 +203,13 @@ Run `ghostdesk sessions` to see the available sessions, or re-run `./install.sh`
 Run `ghostdesk --session <name> boot` and finish the sign-in. If it still fails, check `/Users/Shared/ghostdesk/sessions/<name>/runner.log`. The LaunchAgent starts when that isolated user's graphical session starts.
 
 **The Session Switcher app is blank or cannot reach the UI server**
-Run `ghostdesk ui --no-open` in Terminal to see Python errors. Install Python 3 (Xcode Command Line Tools) and re-run `./install.sh` to rebuild `~/Applications/GhostDesk Sessions.app`. A card showing **Offline** means that session is not booted: run `ghostdesk --session <name> boot`.
+Run `ghostdesk ui --no-open` in Terminal to see Python errors. Install Python 3 (Xcode Command Line Tools) and re-run `./install.sh` to rebuild `~/Applications/GhostDesk Sessions.app`. A card showing **Off** means that session is not booted: run `ghostdesk --session <name> boot` (the hint line under the action dock also shows this command).
 
 **The browser shows "GhostDesk Sessions is locked" or "UI link expired"**
 Direct visits to `http://127.0.0.1:4780/` need the per-run token. Open `GhostDesk Sessions.app` or run `ghostdesk ui` to get the private link; if the server restarted, reopen it.
 
 **A session's viewer/preview is missing after switching cards**
-Switching cards is read-only and never boots or wakes a session. Use **Open live view** (or `ghostdesk --session <name> view`) to open the real viewer for that session.
+Switching cards is read-only and never boots or wakes a session. Use **Open screen** (or `ghostdesk --session <name> view`) to open the real viewer for that session.
 
 **`ghostdesk peek` or `ghostdesk record` fails**
 Inside the isolated session (`ghostdesk view`), open `System Settings -> Privacy & Security -> Screen & System Audio Recording` and add `/bin/zsh`. Then run the command again.
