@@ -18,7 +18,7 @@ Remove personal paths, tokens, and screenshots before you post.
 1. Fork the repository and create a branch.
 2. Keep changes focused. Match the existing style (Zsh scripts, plain Python 3 with no new dependencies unless required).
 3. Run the checks that apply to your change:
-   - `zsh -n bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh`
+   - `for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh; do zsh -n "$f" || exit 1; done`
    - `python3 -m py_compile examples/*.py examples/hackathon_autopilot/autopilot.py`
    - Test on a real Mac when you change `install.sh`, `runner.sh`, `bin/ghostdesk`, or `src/vdisplay.m`. Say what you tested in the pull request.
 4. Open a pull request with a short description of the problem and the fix.

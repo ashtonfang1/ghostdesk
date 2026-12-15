@@ -34,6 +34,8 @@ if [ ! -d ".git" ]; then
   git init -b main
 fi
 
+git add -A
+
 # Safety check: refuse to publish tracked secrets or private profile files.
 SENSITIVE_TRACKED="$(git ls-files | grep -E '(^|/)(\.env(\..*)?|profile\.json|worker\.env|.*\.(pem|key))$' || true)"
 if [ -n "$SENSITIVE_TRACKED" ]; then
@@ -43,7 +45,6 @@ if [ -n "$SENSITIVE_TRACKED" ]; then
   exit 1
 fi
 
-git add -A
 if ! git diff --cached --quiet; then
   git commit -m "Update GhostDesk"
 fi

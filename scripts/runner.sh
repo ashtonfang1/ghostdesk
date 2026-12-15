@@ -217,8 +217,16 @@ run_open_app() {
 
 run_one_off_exec() {
   local cmd_str="$1"
-  rm -f "$EXEC_DONE"
-  if [ -n "$cmd_str" ]; then
+  local req_id="${2:-}"
+  local out_file="$EXEC_OUT"
+  local done_file="$EXEC_DONE"
+  if [ -n "$req_id" ]; then
+    out_file="$CTL_DIR/exec_${req_id}.out"
+    done_file="$CTL_DIR/exec_${req_id}.done"
+  fi
+  rm -f "$done_file"
+  # Run in the background so one long command never blocks the request queue.
+  (
     (
       cd "$WORKSPACE_DIR" 2>/dev/null || true
       export GHOSTDESK_SESSION=1
@@ -228,14 +236,16 @@ run_one_off_exec() {
         source "$WORKER_ENV" 2>/dev/null || true
         set +a
       fi
-      /bin/zsh -c "$cmd_str"
-    ) > "$EXEC_OUT" 2>&1
-    echo "$?" > "$EXEC_DONE"
-  else
-    echo "No command provided." > "$EXEC_OUT"
-    echo "1" > "$EXEC_DONE"
-  fi
-  chmod 666 "$EXEC_OUT" "$EXEC_DONE" 2>/dev/null || true
+      if [ -n "$cmd_str" ]; then
+        /bin/zsh -c "$cmd_str"
+      else
+        echo "No command provided."
+        false
+      fi
+    ) > "$out_file" 2>&1
+    echo "$?" > "$done_file"
+    chmod 666 "$out_file" "$done_file" 2>/dev/null || true
+  ) &
 }
 
 run_peek_capture() {
@@ -292,6 +302,7 @@ process_request_file() {
   local REQ_ACTION=""
   local REQ_JOB="default"
   local REQ_ARG=""
+  local REQ_ID=""
   source "$req_file" 2>/dev/null || true
   rm -f "$req_file"
 
@@ -302,7 +313,7 @@ process_request_file() {
     restart)        stop_job "$REQ_JOB"; start_job "$REQ_JOB" ;;
     reload-display) start_vdisplay ;;
     open-app)       run_open_app "$REQ_ARG" ;;
-    exec)           run_one_off_exec "$REQ_ARG" ;;
+    exec)           run_one_off_exec "$REQ_ARG" "$REQ_ID" ;;
     peek)           run_peek_capture ;;
     record)         run_video_record "$REQ_ARG" ;;
     clip-set)       run_clip_set ;;

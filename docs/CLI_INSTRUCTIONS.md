@@ -104,6 +104,7 @@ See [`examples/hackathon_autopilot/README.md`](../examples/hackathon_autopilot/R
 
 ```bash
 # 1. Create a shared Python + Playwright environment accessible inside the separate monitor
+#    (this downloads Chromium and can take a few minutes; exec waits up to 10 minutes)
 ghostdesk exec "python3 -m venv /Users/Shared/ghostdesk/workspace/.venv && \
   /Users/Shared/ghostdesk/workspace/.venv/bin/pip install -r /Users/Shared/ghostdesk/examples/hackathon_autopilot/requirements.txt && \
   /Users/Shared/ghostdesk/workspace/.venv/bin/playwright install chromium"
@@ -154,6 +155,9 @@ Install Xcode Command Line Tools with `xcode-select --install` and re-run `./ins
 
 **A job exits immediately**
 Run `ghostdesk logs --job <name> --recent` to see its output. For long-running servers or agents, use `ghostdesk start --job <name> "<cmd>"` instead of `ghostdesk exec`.
+
+**`ghostdesk exec` says the command is still running after 10 minutes**
+The isolated process keeps running, but `exec` stops waiting. For long tasks or services, configure a job with `ghostdesk start --job <name> "<cmd>"` and read its output with `ghostdesk logs --job <name> --recent` (or wait for its state to become `STOPPED` with `ghostdesk jobs`).
 
 **Port already in use**
 Both sessions share `127.0.0.1`. Bind jobs inside GhostDesk to free ports (`4100–4999`) or use port `0` to let the OS pick one.

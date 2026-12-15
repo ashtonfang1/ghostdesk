@@ -77,6 +77,7 @@ enqueue_request() {
   local action="$1"
   local job_name="$(sanitize_job "${2:-default}")"
   local arg_val="$3"
+  local req_id="${4:-}"
   umask 000
   mkdir -p "$CMD_QUEUE_DIR"
   local stamp="$(date +%s)_$$_$RANDOM"
@@ -86,6 +87,7 @@ enqueue_request() {
     printf 'REQ_ACTION=%q\n' "$action"
     printf 'REQ_JOB=%q\n' "$job_name"
     printf 'REQ_ARG=%q\n' "$arg_val"
+    [ -n "$req_id" ] && printf 'REQ_ID=%q\n' "$req_id"
   } > "$tmp_req"
   chmod 666 "$tmp_req" 2>/dev/null || true
   mv -f "$tmp_req" "$final_req"
@@ -172,7 +174,7 @@ Monitor & Display Commands:
 
 Multi-Job & App Execution Commands:
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the separate monitor (e.g. "Google Chrome")
-  exec "<command>"                        Run a synchronous shell/GUI command inside the separate monitor
+  exec "<command>"                        Run a synchronous shell/GUI command inside the separate monitor (waits up to 10 min)
   set-cmd [--job <name>] "<command>"      Set command for the default workload or a named job
   start [--job <name>] ["<command>"]      Start a continuous job on the separate monitor
   stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing open GUI apps
@@ -380,18 +382,23 @@ EOF_DENV
       echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
       exit 1
     fi
-    rm -f "$EXEC_DONE" "$EXEC_OUT" 2>/dev/null || true
-    enqueue_request "exec" "default" "$*"
-    for _ in {1..160}; do
-      [ -f "$EXEC_DONE" ] && break
+    REQ_ID="$(date +%s)_$$_$RANDOM"
+    OUT_FILE="$CTL_DIR/exec_${REQ_ID}.out"
+    DONE_FILE="$CTL_DIR/exec_${REQ_ID}.done"
+    rm -f "$DONE_FILE" "$OUT_FILE" 2>/dev/null || true
+    enqueue_request "exec" "default" "$*" "$REQ_ID"
+    for _ in {1..2400}; do
+      [ -f "$DONE_FILE" ] && break
       sleep 0.25
     done
-    if [ ! -f "$EXEC_DONE" ]; then
-      echo "Command timed out waiting for completion (use 'ghostdesk start --job <name> \"...\"' for long-running servers/agents)."
+    if [ ! -f "$DONE_FILE" ]; then
+      echo "Command is still running after 10 minutes. Use 'ghostdesk start --job <name> \"...\"' for long-running servers/agents."
       exit 1
     fi
-    [ -f "$EXEC_OUT" ] && cat "$EXEC_OUT"
-    exit "$(cat "$EXEC_DONE" 2>/dev/null || echo 0)"
+    [ -f "$OUT_FILE" ] && cat "$OUT_FILE"
+    EXIT_CODE="$(cat "$DONE_FILE" 2>/dev/null || echo 0)"
+    rm -f "$OUT_FILE" "$DONE_FILE" 2>/dev/null || true
+    exit "$EXIT_CODE"
     ;;
 
   push)

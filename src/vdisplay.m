@@ -196,6 +196,8 @@ int main(int argc, const char * argv[]) {
             @autoreleasepool {
                 [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode
                                          beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.25]];
+                // runMode: returns immediately when no sources are attached; sleep so we never busy-spin.
+                [NSThread sleepForTimeInterval:0.05];
             }
         }
 

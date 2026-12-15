@@ -14,7 +14,7 @@ GhostDesk provisions an independent macOS Aqua desktop session with its own virt
 - **Unlike `DeskPad`, `BetterDisplay`, or `Yomado`:** GhostDesk does not extend your active desktop. Your mouse never slips off-screen, windows never reflow on your monitor, and background clicks never hijack your cursor.
 - **Unlike `SpaceO` or `Cua Driver`:** GhostDesk runs inside a separate macOS `WindowServer` user session. Electron apps (VS Code, Cursor), 3D apps, modal popups, and raw `CGEvent`/`PyAutoGUI` macros work with full compatibility without ever touching your personal `~/` files or stealing focus.
 - **Unlike `SandVault`:** You get a real, hardware-accelerated `1080p`–`4K` GUI monitor with live `peek`, `view`, `hide`, and `record` commands — not only a headless terminal.
-- **Unlike `Tart` or `UTM` VMs:** No 25–50 GB VM disk images, no anti-VM blocks, native Metal speed, and up to 4 concurrent monitors instead of Apple's 2-VM limit.
+- **Unlike `Tart` or `UTM` VMs:** No 25–50 GB VM disk images, no anti-VM blocks, native Metal speed, and no Apple 2-VM license cap because GhostDesk is a lightweight user session, not a virtual machine.
 
 Unlike an HDMI dummy plug or a same-session virtual display, **GhostDesk is not stitched to the edge of your main screen**:
 
@@ -164,7 +164,7 @@ Apple prevents scripts from silently enabling sharing daemons or granting privac
 | `ghostdesk record [sec] [--open] [out.mov]` | Records a headless `.mov` video of the separate monitor for `<sec>` seconds (default `10`). |
 | `ghostdesk resolution [WxH\|preset] [--hidpi]` | Displays or dynamically changes the isolated virtual monitor size (`1080p`, `1440p`, `4k`, `ultrawide`, or `WxH`). |
 | `ghostdesk open-app "<App>" [args...]` | Launches any macOS GUI app (e.g. `"Google Chrome"`, `"Safari"`, `"Terminal"`) onto the separate monitor. |
-| `ghostdesk exec "<command>"` | Executes a synchronous command inside the separate monitor's Aqua GUI context and returns stdout/exit code. |
+| `ghostdesk exec "<command>"` | Executes a synchronous command inside the separate monitor's Aqua GUI context and returns stdout/exit code. Waits up to 10 minutes; the runner keeps serving other commands while it runs. |
 | `ghostdesk set-cmd [--job <name>] "<cmd>"` | Configures the command for the default workload or a named job. |
 | `ghostdesk start [--job <name>] ["<cmd>"]` | Starts a continuous job on the separate monitor (optionally setting its command inline). |
 | `ghostdesk stop [--job <name>\|--all]` | Gracefully stops a specific job (`default` if omitted) or `--all` jobs without closing open GUI apps. |

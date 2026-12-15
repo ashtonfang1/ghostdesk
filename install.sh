@@ -75,6 +75,7 @@ if ! id "$BG_USER" >/dev/null 2>&1; then
   done
   sudo sysadminctl -addUser "$BG_USER" -fullName "GhostDesk Monitor" -password "$BG_PASS"
   unset BG_PASS
+  sudo createhomedir -c -u "$BG_USER" >/dev/null 2>&1 || true
 else
   echo "Using existing macOS account '$BG_USER'."
 fi
@@ -141,6 +142,10 @@ defaults write com.apple.ScreenSharing NSAppSleepDisabled -bool YES >/dev/null 2
 echo "Installing Aqua LaunchAgent inside '$BG_USER'..."
 BG_LAUNCH_DIR="/Users/$BG_USER/Library/LaunchAgents"
 PLIST_PATH="$BG_LAUNCH_DIR/com.ghostdesk.runner.plist"
+if [ ! -d "/Users/$BG_USER/Library" ]; then
+  sudo mkdir -p "/Users/$BG_USER/Library"
+  sudo chown "$BG_USER":staff "/Users/$BG_USER/Library"
+fi
 sudo mkdir -p "$BG_LAUNCH_DIR"
 sudo tee "$PLIST_PATH" >/dev/null << 'EOF_PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
