@@ -1,0 +1,773 @@
+#!/bin/zsh
+# GhostDesk Primary-Profile CLI Controller
+# Operates a completely separate macOS background virtual monitor & multi-job Aqua workspace.
+
+GHOSTDESK_VERSION="3.1.0"
+CTL_DIR="/Users/Shared/ghostdesk"
+JOBS_DIR="$CTL_DIR/jobs"
+WORKSPACE_DIR="$CTL_DIR/workspace"
+CMD_QUEUE_DIR="$CTL_DIR/queue"
+CONFIG_FILE="$CTL_DIR/config.env"
+WORKER_ENV="$CTL_DIR/worker.env"
+
+DISPLAY_ENV="$CTL_DIR/display.env"
+DISPLAY_STATE="$CTL_DIR/display_state"
+VDISPLAY_BIN="$CTL_DIR/bin/vdisplay"
+
+EXEC_OUT="$CTL_DIR/exec.out"
+EXEC_DONE="$CTL_DIR/exec.done"
+PEEK_FILE="$CTL_DIR/peek.png"
+PEEK_DONE="$CTL_DIR/peek.done"
+REC_FILE="$CTL_DIR/record.mov"
+REC_DONE="$CTL_DIR/record.done"
+CLIP_FILE="$CTL_DIR/clipboard.txt"
+CLIP_DONE="$CTL_DIR/clipboard.done"
+
+KEY_PATH="$HOME/.ssh/ghostdesk_tunnel"
+CAFF_PID_FILE="$HOME/.ghostdesk_caffeinate.pid"
+
+[ -f "$CONFIG_FILE" ] && source "$CONFIG_FILE"
+BG_USER="${BG_USER:-ghostdesk}"
+
+sanitize_job() {
+  local raw="${1:-default}"
+  raw="${raw//[^a-zA-Z0-9_-]/}"
+  [ -z "$raw" ] && raw="default"
+  echo "$raw"
+}
+
+job_cmd_file()   { echo "$JOBS_DIR/$(sanitize_job "$1").cmd"; }
+job_pid_file()   { echo "$JOBS_DIR/$(sanitize_job "$1").pid"; }
+job_state_file() { echo "$JOBS_DIR/$(sanitize_job "$1").state"; }
+job_log_file()   { echo "$JOBS_DIR/$(sanitize_job "$1").log"; }
+
+runner_alive() {
+  if id "$BG_USER" >/dev/null 2>&1; then
+    pgrep -u "$BG_USER" -f "/Users/Shared/ghostdesk/runner.sh" >/dev/null 2>&1
+  else
+    pgrep -f "/Users/Shared/ghostdesk/runner.sh" >/dev/null 2>&1
+  fi
+}
+
+caffeinate_alive() {
+  if [ -f "$CAFF_PID_FILE" ]; then
+    local cpid
+    cpid="$(cat "$CAFF_PID_FILE" 2>/dev/null)"
+    [ -n "$cpid" ] && kill -0 "$cpid" 2>/dev/null && ps -p "$cpid" -o comm= 2>/dev/null | grep -q "caffeinate"
+    return $?
+  fi
+  return 1
+}
+
+viewer_status() {
+  if ! pgrep -x "Screen Sharing" >/dev/null 2>&1; then
+    echo "CLOSED"
+    return
+  fi
+  local vis
+  vis="$(osascript -e 'tell application "System Events" to get visible of process "Screen Sharing"' 2>/dev/null || echo "true")"
+  if [ "$vis" = "false" ]; then
+    echo "HIDDEN (zero-clutter headless stream)"
+  else
+    echo "VISIBLE"
+  fi
+}
+
+enqueue_request() {
+  local action="$1"
+  local job_name="$(sanitize_job "${2:-default}")"
+  local arg_val="$3"
+  umask 000
+  mkdir -p "$CMD_QUEUE_DIR"
+  local stamp="$(date +%s)_$$_$RANDOM"
+  local tmp_req="$CMD_QUEUE_DIR/.tmp_${stamp}"
+  local final_req="$CMD_QUEUE_DIR/${stamp}.req"
+  {
+    printf 'REQ_ACTION=%q\n' "$action"
+    printf 'REQ_JOB=%q\n' "$job_name"
+    printf 'REQ_ARG=%q\n' "$arg_val"
+  } > "$tmp_req"
+  chmod 666 "$tmp_req" 2>/dev/null || true
+  mv -f "$tmp_req" "$final_req"
+}
+
+wait_for_job_state() {
+  local jname="$(sanitize_job "$1")"
+  local target="$2"
+  local sfile="$(job_state_file "$jname")"
+  for _ in {1..25}; do
+    [ "$(cat "$sfile" 2>/dev/null)" = "$target" ] && return 0
+    sleep 0.2
+  done
+  return 1
+}
+
+ensure_services() {
+  if ! nc -z localhost 22 >/dev/null 2>&1 || ! nc -z localhost 5900 >/dev/null 2>&1; then
+    echo "Remote Login (SSH) or Screen Sharing is currently OFF."
+    echo "Enable both in System Settings -> General -> Sharing (and keep Remote Management OFF)."
+    open "x-apple.systempreferences:com.apple.Sharing-Settings.extension" 2>/dev/null || true
+    return 1
+  fi
+  return 0
+}
+
+ensure_tunnel_and_awake() {
+  if ! lsof -iTCP:5901 -sTCP:LISTEN >/dev/null 2>&1; then
+    ssh -fN -i "$KEY_PATH" \
+      -o ExitOnForwardFailure=yes \
+      -o StrictHostKeyChecking=accept-new \
+      -o BatchMode=yes \
+      -L 5901:localhost:5900 localhost </dev/null >/dev/null 2>&1 || {
+        echo "Failed to open loopback SSH tunnel (127.0.0.1:5901 -> 5900). Run 'ghostdesk doctor'."
+        return 1
+      }
+    sleep 0.7
+  fi
+  if ! caffeinate_alive; then
+    nohup caffeinate -di </dev/null >/dev/null 2>&1 &
+    echo $! > "$CAFF_PID_FILE"
+  fi
+  defaults write com.apple.ScreenSharing NSAppSleepDisabled -bool YES >/dev/null 2>&1 || true
+  return 0
+}
+
+hide_viewer_window() {
+  if pgrep -x "Screen Sharing" >/dev/null 2>&1; then
+    if osascript -e 'tell application "System Events" to set visible of process "Screen Sharing" to false' >/dev/null 2>&1; then
+      echo "Separate monitor viewer is now HIDDEN (zero windows on your desktop; isolated monitor keeps rendering)."
+    else
+      echo "Could not hide the viewer automatically. Allow your terminal to control System Events in System Settings -> Privacy & Security -> Automation, or press Cmd+H on the Screen Sharing window."
+      return 1
+    fi
+  else
+    echo "Viewer is not open. Run 'ghostdesk boot' first."
+  fi
+}
+
+warn_if_private_home() {
+  local cmd_text="$1"
+  if [[ "$cmd_text" == *"$HOME/"* ]]; then
+    echo "WARNING: Command references '$HOME/'."
+    echo "macOS isolates '$BG_USER' from reading inside your private home folder."
+    echo "Use 'ghostdesk push <path>' or place files in '/Users/Shared/ghostdesk/workspace/'."
+  fi
+}
+
+print_help() {
+  cat << 'EOF_HELP'
+GhostDesk — Separate Virtual Second Monitor & Autonomous GUI Workspace for macOS
+
+Usage:
+  ghostdesk <command> [options]
+
+Monitor & Display Commands:
+  boot [--hide]                           Boot separate monitor session, tunnel & sleep guard (alias: desktop)
+  hide                                    Hide viewer completely (zero windows on your screen, zero throttling)
+  view                                    Bring the live separate monitor viewer window on screen
+  peek [--open] [out.png]                 Snap a headless PNG screenshot of the separate monitor
+  record [seconds] [--open] [out.mov]     Record a headless .mov video of the separate monitor (default 10s)
+  resolution [WxH|preset] [--hidpi]       View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
+  shutdown                                Stop all jobs, close viewer link, tear down tunnel & caffeinate
+
+Multi-Job & App Execution Commands:
+  open-app "<App Name>" [args...]         Launch any macOS GUI app onto the separate monitor (e.g. "Google Chrome")
+  exec "<command>"                        Run a synchronous shell/GUI command inside the separate monitor
+  set-cmd [--job <name>] "<command>"      Set command for the default workload or a named job
+  start [--job <name>] ["<command>"]      Start a continuous job on the separate monitor
+  stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing open GUI apps
+  restart [--job <name>]                  Restart a job cleanly
+  jobs                                    List all configured/running jobs on the separate monitor
+  logs [--job <name>] [--recent|--clear]  Stream live stdout/stderr for a job
+
+Workspace, Clipboard & Environment Bridge:
+  push <local_path> [dest_subpath]        Copy file/folder into /Users/Shared/ghostdesk/workspace with permissions set
+  pull <workspace_rel_path> [local_dest]  Copy file/folder from /Users/Shared/ghostdesk/workspace to local path
+  clip-set "<text>" | clip-get            Explicitly write or read the separate monitor's isolated clipboard
+  env {list|set K=V|unset K|import <f>|clear}  Manage env vars/API keys injected into isolated jobs
+
+Diagnostics:
+  status                                  Show virtual display ID/resolution, jobs, viewer, tunnel & sleep guard
+  doctor                                  Verify macOS sharing ports, SSH keys, display isolation & permissions
+  version                                 Show GhostDesk version
+  help                                    Show this help message
+EOF_HELP
+}
+
+case "$1" in
+  boot|desktop)
+    ensure_services || exit 1
+    ensure_tunnel_and_awake || exit 1
+    open -g "vnc://${BG_USER}@localhost:5901"
+    echo "Connected separate monitor session for '$BG_USER'."
+    echo "First-time prompt: Sign in as '$BG_USER' and choose 'Log in as yourself'."
+    if [ "$2" = "--hide" ]; then
+      for _ in {1..25}; do
+        runner_alive && break
+        sleep 0.4
+      done
+      sleep 0.5
+      hide_viewer_window
+    else
+      echo "Tip: Run 'ghostdesk hide' once logged in for completely invisible zero-window operation."
+    fi
+    ;;
+
+  view)
+    ensure_services || exit 1
+    ensure_tunnel_and_awake || exit 1
+    open "vnc://${BG_USER}@localhost:5901"
+    osascript -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
+    echo "Showing live separate monitor for '$BG_USER'."
+    ;;
+
+  hide)
+    hide_viewer_window
+    ;;
+
+  peek)
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      exit 1
+    fi
+    shift
+    OPEN_AFTER=0
+    OUT_PATH=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --open|-o) OPEN_AFTER=1; shift ;;
+        *) OUT_PATH="$1"; shift ;;
+      esac
+    done
+    rm -f "$PEEK_DONE" 2>/dev/null || true
+    enqueue_request "peek"
+    for _ in {1..30}; do
+      [ -f "$PEEK_DONE" ] && break
+      sleep 0.2
+    done
+    if [ ! -f "$PEEK_DONE" ] || [ "$(cat "$PEEK_DONE" 2>/dev/null)" != "0" ] || [ ! -s "$PEEK_FILE" ]; then
+      echo "Screenshot failed. Inside '$BG_USER' (ghostdesk view), enable Screen Recording for /bin/zsh."
+      exit 1
+    fi
+    if [ -n "$OUT_PATH" ]; then
+      cp -f "$PEEK_FILE" "$OUT_PATH"
+      echo "Saved separate monitor screenshot: $OUT_PATH"
+      [ "$OPEN_AFTER" -eq 1 ] && open "$OUT_PATH"
+    else
+      echo "Captured separate monitor screenshot: $PEEK_FILE"
+      [ "$OPEN_AFTER" -eq 1 ] && open "$PEEK_FILE"
+    fi
+    ;;
+
+  record)
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      exit 1
+    fi
+    shift
+    SECS=10
+    OPEN_AFTER=0
+    OUT_PATH=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --open|-o) OPEN_AFTER=1; shift ;;
+        <->) SECS="$1"; shift ;;
+        *) OUT_PATH="$1"; shift ;;
+      esac
+    done
+    rm -f "$REC_DONE" 2>/dev/null || true
+    echo "Recording separate monitor headlessly for ${SECS}s..."
+    enqueue_request "record" "default" "$SECS"
+    MAX_TICKS=$(( (SECS + 8) * 4 ))
+    for (( i = 0; i < MAX_TICKS; i++ )); do
+      [ -f "$REC_DONE" ] && break
+      sleep 0.25
+    done
+    if [ ! -f "$REC_DONE" ] || [ "$(cat "$REC_DONE" 2>/dev/null)" != "0" ] || [ ! -s "$REC_FILE" ]; then
+      echo "Screen recording failed. Ensure Screen Recording is granted to /bin/zsh inside '$BG_USER'."
+      exit 1
+    fi
+    if [ -n "$OUT_PATH" ]; then
+      cp -f "$REC_FILE" "$OUT_PATH"
+      echo "Saved separate monitor video recording: $OUT_PATH"
+      [ "$OPEN_AFTER" -eq 1 ] && open "$OUT_PATH"
+    else
+      echo "Saved separate monitor video recording: $REC_FILE"
+      [ "$OPEN_AFTER" -eq 1 ] && open "$REC_FILE"
+    fi
+    ;;
+
+  resolution|res)
+    shift
+    if [ $# -eq 0 ]; then
+      [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
+      echo "Configured Monitor:   ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-60}Hz (HiDPI=${VD_HIDPI:-0})"
+      echo "Live Monitor Status:  $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'UNKNOWN')"
+      echo "Presets: 1080p (1920x1080), 1440p (2560x1440), 4k (3840x2160), ultrawide (3440x1440), or WIDTHxHEIGHT"
+      exit 0
+    fi
+    RES_SPEC="$1"
+    shift
+    case "$RES_SPEC" in
+      1080p|fhd)       NEW_W=1920; NEW_H=1080 ;;
+      1440p|qhd|2k)    NEW_W=2560; NEW_H=1440 ;;
+      4k|uhd)          NEW_W=3840; NEW_H=2160 ;;
+      ultrawide|uw)    NEW_W=3440; NEW_H=1440 ;;
+      *)
+        if [[ "$RES_SPEC" =~ ^([0-9]+)x([0-9]+)$ ]]; then
+          NEW_W="${match[1]}"
+          NEW_H="${match[2]}"
+        else
+          echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
+          exit 1
+        fi
+        ;;
+    esac
+    [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
+    NEW_HIDPI="${VD_HIDPI:-0}"
+    NEW_REFRESH="${VD_REFRESH:-60}"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --hidpi) NEW_HIDPI=1; shift ;;
+        --no-hidpi) NEW_HIDPI=0; shift ;;
+        --refresh) NEW_REFRESH="$2"; shift 2 ;;
+        *) echo "Unknown option: $1"; exit 1 ;;
+      esac
+    done
+    umask 000
+    cat << EOF_DENV > "$DISPLAY_ENV"
+VD_WIDTH=$NEW_W
+VD_HEIGHT=$NEW_H
+VD_REFRESH=$NEW_REFRESH
+VD_HIDPI=$NEW_HIDPI
+EOF_DENV
+    if runner_alive; then
+      enqueue_request "reload-display"
+      sleep 0.8
+      echo "Updated separate monitor: $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo "${NEW_W}x${NEW_H}")"
+    else
+      echo "Saved monitor config ${NEW_W}x${NEW_H}@${NEW_REFRESH}Hz (HiDPI=$NEW_HIDPI) for next boot."
+    fi
+    ;;
+
+  open-app)
+    shift
+    if [ $# -eq 0 ]; then
+      echo "Usage: ghostdesk open-app \"<App Name>\" [optional url or args...]"
+      exit 1
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      exit 1
+    fi
+    APP_NAME="$1"
+    shift
+    OPEN_CMD="-a $(printf '%q' "$APP_NAME")"
+    for extra in "$@"; do
+      OPEN_CMD="$OPEN_CMD $(printf '%q' "$extra")"
+    done
+    enqueue_request "open-app" "default" "$OPEN_CMD"
+    echo "Opened '$APP_NAME' on separate monitor ($BG_USER)."
+    ;;
+
+  exec)
+    shift
+    if [ -z "$*" ]; then
+      echo "Usage: ghostdesk exec \"<command>\""
+      exit 1
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      exit 1
+    fi
+    rm -f "$EXEC_DONE" "$EXEC_OUT" 2>/dev/null || true
+    enqueue_request "exec" "default" "$*"
+    for _ in {1..160}; do
+      [ -f "$EXEC_DONE" ] && break
+      sleep 0.25
+    done
+    if [ ! -f "$EXEC_DONE" ]; then
+      echo "Command timed out waiting for completion (use 'ghostdesk start --job <name> \"...\"' for long-running servers/agents)."
+      exit 1
+    fi
+    [ -f "$EXEC_OUT" ] && cat "$EXEC_OUT"
+    exit "$(cat "$EXEC_DONE" 2>/dev/null || echo 0)"
+    ;;
+
+  push)
+    shift
+    SRC_PATH="$1"
+    DEST_SUB="${2:-}"
+    if [ -z "$SRC_PATH" ] || [ ! -e "$SRC_PATH" ]; then
+      echo "Usage: ghostdesk push <local_file_or_dir> [workspace_subpath]"
+      exit 1
+    fi
+    mkdir -p "$WORKSPACE_DIR"
+    TARGET_PATH="$WORKSPACE_DIR/${DEST_SUB:-${SRC_PATH:t}}"
+    if [ -d "$SRC_PATH" ]; then
+      mkdir -p "$TARGET_PATH"
+      cp -R "$SRC_PATH/." "$TARGET_PATH/"
+    else
+      mkdir -p "${TARGET_PATH:h}"
+      cp -f "$SRC_PATH" "$TARGET_PATH"
+    fi
+    chmod -R a+rwX "$TARGET_PATH" 2>/dev/null || true
+    echo "Pushed to separate monitor workspace: $TARGET_PATH"
+    ;;
+
+  pull)
+    shift
+    REL_SRC="$1"
+    LOCAL_DEST="${2:-.}"
+    if [ -z "$REL_SRC" ]; then
+      echo "Usage: ghostdesk pull <workspace_relative_path> [local_destination]"
+      exit 1
+    fi
+    FULL_SRC="$WORKSPACE_DIR/$REL_SRC"
+    if [ ! -e "$FULL_SRC" ]; then
+      echo "Not found in workspace: $FULL_SRC"
+      exit 1
+    fi
+    cp -R "$FULL_SRC" "$LOCAL_DEST"
+    echo "Pulled '$FULL_SRC' -> '$LOCAL_DEST'"
+    ;;
+
+  clip-set)
+    shift
+    if [ -z "$*" ]; then
+      echo "Usage: ghostdesk clip-set \"<text>\""
+      exit 1
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor session is offline."
+      exit 1
+    fi
+    umask 000
+    rm -f "$CLIP_DONE" 2>/dev/null || true
+    printf '%s' "$*" > "$CLIP_FILE"
+    chmod 666 "$CLIP_FILE" 2>/dev/null || true
+    enqueue_request "clip-set"
+    for _ in {1..20}; do
+      [ -f "$CLIP_DONE" ] && break
+      sleep 0.15
+    done
+    echo "Updated separate monitor clipboard (primary clipboard untouched)."
+    ;;
+
+  clip-get)
+    if ! runner_alive; then
+      echo "Separate monitor session is offline."
+      exit 1
+    fi
+    rm -f "$CLIP_DONE" 2>/dev/null || true
+    enqueue_request "clip-get"
+    for _ in {1..20}; do
+      [ -f "$CLIP_DONE" ] && break
+      sleep 0.15
+    done
+    [ -f "$CLIP_FILE" ] && cat "$CLIP_FILE" && echo ""
+    ;;
+
+  env)
+    shift
+    SUBACT="${1:-list}"
+    shift 2>/dev/null || true
+    umask 000
+    touch "$WORKER_ENV"
+    chmod 666 "$WORKER_ENV" 2>/dev/null || true
+    case "$SUBACT" in
+      list)
+        if [ ! -s "$WORKER_ENV" ]; then
+          echo "(No worker environment variables configured in $WORKER_ENV)"
+        else
+          sed -E 's/=(.*)$/=[REDACTED]/' "$WORKER_ENV"
+        fi
+        ;;
+      set)
+        if [[ "$1" != *=* ]]; then
+          echo "Usage: ghostdesk env set KEY=VALUE"
+          exit 1
+        fi
+        KEY_NAME="${1%%=*}"
+        if [[ ! "$KEY_NAME" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          echo "Invalid variable name '$KEY_NAME'. Use letters, digits and underscores, and do not start with a digit."
+          exit 1
+        fi
+        grep -v "^${KEY_NAME}=" "$WORKER_ENV" > "${WORKER_ENV}.tmp" 2>/dev/null || true
+        printf '%s\n' "$1" >> "${WORKER_ENV}.tmp"
+        mv -f "${WORKER_ENV}.tmp" "$WORKER_ENV"
+        chmod 666 "$WORKER_ENV" 2>/dev/null || true
+        echo "Set '$KEY_NAME' for isolated monitor jobs."
+        ;;
+      unset)
+        if [ -z "$1" ]; then
+          echo "Usage: ghostdesk env unset KEY"
+          exit 1
+        fi
+        if [[ ! "$1" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+          echo "Invalid variable name '$1'."
+          exit 1
+        fi
+        grep -v "^${1}=" "$WORKER_ENV" > "${WORKER_ENV}.tmp" 2>/dev/null || true
+        mv -f "${WORKER_ENV}.tmp" "$WORKER_ENV"
+        chmod 666 "$WORKER_ENV" 2>/dev/null || true
+        echo "Removed '$1' from isolated monitor environment."
+        ;;
+      import)
+        if [ -z "$1" ] || [ ! -f "$1" ]; then
+          echo "Usage: ghostdesk env import <path_to_dotenv>"
+          exit 1
+        fi
+        grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "$1" >> "$WORKER_ENV" || true
+        chmod 666 "$WORKER_ENV" 2>/dev/null || true
+        echo "Imported environment entries from '$1'."
+        ;;
+      clear)
+        : > "$WORKER_ENV"
+        echo "Cleared isolated monitor environment variables."
+        ;;
+      *)
+        echo "Usage: ghostdesk env {list|set KEY=VAL|unset KEY|import <.env>|clear}"
+        exit 1
+        ;;
+    esac
+    ;;
+
+  set-cmd)
+    shift
+    JOB_NAME="default"
+    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+      JOB_NAME="$(sanitize_job "$2")"
+      shift 2
+    fi
+    CFILE="$(job_cmd_file "$JOB_NAME")"
+    if [ -z "$*" ]; then
+      echo "Job '$JOB_NAME' command: $(cat "$CFILE" 2>/dev/null || echo '(not set)')"
+      echo "Usage: ghostdesk set-cmd [--job <name>] \"<command>\""
+      exit 0
+    fi
+    warn_if_private_home "$*"
+    umask 000
+    mkdir -p "$JOBS_DIR"
+    printf '%s\n' "$*" > "$CFILE"
+    chmod 666 "$CFILE" 2>/dev/null || true
+    [ "$JOB_NAME" = "default" ] && printf '%s\n' "$*" > "$CTL_DIR/task_cmd"
+    echo "Configured job '$JOB_NAME': $*"
+    ;;
+
+  start)
+    shift
+    JOB_NAME="default"
+    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+      JOB_NAME="$(sanitize_job "$2")"
+      shift 2
+    fi
+    if [ -n "$*" ]; then
+      warn_if_private_home "$*"
+      umask 000
+      mkdir -p "$JOBS_DIR"
+      CFILE="$(job_cmd_file "$JOB_NAME")"
+      printf '%s\n' "$*" > "$CFILE"
+      chmod 666 "$CFILE" 2>/dev/null || true
+      [ "$JOB_NAME" = "default" ] && printf '%s\n' "$*" > "$CTL_DIR/task_cmd"
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' and sign into '$BG_USER' first."
+      exit 1
+    fi
+    enqueue_request "start" "$JOB_NAME"
+    if wait_for_job_state "$JOB_NAME" "RUNNING"; then
+      sleep 0.35
+      if [ "$(cat "$(job_state_file "$JOB_NAME")" 2>/dev/null)" = "RUNNING" ]; then
+        echo "Job '$JOB_NAME': STARTED on separate monitor (PID $(cat "$(job_pid_file "$JOB_NAME")" 2>/dev/null || echo '?'))"
+      else
+        echo "Job '$JOB_NAME' exited immediately. Check 'ghostdesk logs --job $JOB_NAME --recent'."
+        exit 1
+      fi
+    else
+      echo "Start signal sent to '$JOB_NAME', but it did not stay running. Run 'ghostdesk logs --job $JOB_NAME --recent'."
+      exit 1
+    fi
+    ;;
+
+  stop)
+    shift
+    if ! runner_alive; then
+      echo "Separate monitor session is offline."
+      exit 1
+    fi
+    if [ "$1" = "--all" ] || [ "$1" = "-a" ]; then
+      enqueue_request "stop-all"
+      sleep 0.8
+      echo "Stopped all running jobs on separate monitor."
+      exit 0
+    fi
+    JOB_NAME="default"
+    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+      JOB_NAME="$(sanitize_job "$2")"
+      shift 2
+    fi
+    enqueue_request "stop" "$JOB_NAME"
+    if wait_for_job_state "$JOB_NAME" "STOPPED"; then
+      echo "Job '$JOB_NAME': STOPPED"
+    else
+      echo "Stop signal sent to '$JOB_NAME'. Check 'ghostdesk jobs'."
+    fi
+    ;;
+
+  restart)
+    shift
+    JOB_NAME="default"
+    if [ "$1" = "--job" ] || [ "$1" = "-j" ]; then
+      JOB_NAME="$(sanitize_job "$2")"
+      shift 2
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor session is offline. Run 'ghostdesk boot' first."
+      exit 1
+    fi
+    enqueue_request "restart" "$JOB_NAME"
+    sleep 0.7
+    if wait_for_job_state "$JOB_NAME" "RUNNING"; then
+      echo "Job '$JOB_NAME': RESTARTED (PID $(cat "$(job_pid_file "$JOB_NAME")" 2>/dev/null || echo '?'))"
+    else
+      echo "Job '$JOB_NAME' state: $(cat "$(job_state_file "$JOB_NAME")" 2>/dev/null || echo UNKNOWN). Check 'ghostdesk logs --job $JOB_NAME --recent'."
+    fi
+    ;;
+
+  jobs)
+    echo "== GhostDesk Separate Monitor Jobs =="
+    found=0
+    for cf in "$JOBS_DIR"/*.cmd(N); do
+      found=1
+      jn="${cf:t:r}"
+      st="$(cat "$(job_state_file "$jn")" 2>/dev/null || echo STOPPED)"
+      pid_str=""
+      if [ "$st" = "RUNNING" ] && [ -f "$(job_pid_file "$jn")" ]; then
+        pid_str=" (PID $(cat "$(job_pid_file "$jn")" 2>/dev/null))"
+      fi
+      printf "  %-14s %-20s %s\n" "[$jn]" "${st}${pid_str}" "$(cat "$cf" 2>/dev/null)"
+    done
+    [ "$found" -eq 0 ] && echo "  (No jobs configured yet. Try: ghostdesk start --job demo \"python3 /Users/Shared/ghostdesk/heartbeat_worker.py\")"
+    ;;
+
+  status)
+    [ -f "$DISPLAY_ENV" ] && source "$DISPLAY_ENV"
+    echo "Isolated Account:  $BG_USER"
+    echo "Separate Monitor:  $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo "Configured ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} (offline)")"
+    runner_alive && echo "Aqua Daemon:       ACTIVE (100% isolated cursor, focus & clipboard)" || echo "Aqua Daemon:       INACTIVE (run 'ghostdesk boot')"
+    echo "Shared Workspace:  $WORKSPACE_DIR"
+    echo "Viewer Window:     $(viewer_status)"
+    lsof -iTCP:5901 -sTCP:LISTEN >/dev/null 2>&1 && echo "Loopback Tunnel:   RUNNING (127.0.0.1:5901 -> 5900)" || echo "Loopback Tunnel:   STOPPED"
+    caffeinate_alive && echo "Sleep Guard:       RUNNING (caffeinate PID $(cat "$CAFF_PID_FILE"))" || echo "Sleep Guard:       STOPPED"
+    echo "Jobs:"
+    has_jobs=0
+    for cf in "$JOBS_DIR"/*.cmd(N); do
+      has_jobs=1
+      jn="${cf:t:r}"
+      st="$(cat "$(job_state_file "$jn")" 2>/dev/null || echo STOPPED)"
+      pid_str=""
+      [ "$st" = "RUNNING" ] && [ -f "$(job_pid_file "$jn")" ] && pid_str=" (PID $(cat "$(job_pid_file "$jn")" 2>/dev/null))"
+      printf "  - %-12s %-18s %s\n" "$jn:" "${st}${pid_str}" "$(cat "$cf" 2>/dev/null)"
+    done
+    [ "$has_jobs" -eq 0 ] && echo "  (none configured)"
+    ;;
+
+  logs)
+    shift
+    JOB_NAME="default"
+    MODE="follow"
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --job|-j) JOB_NAME="$(sanitize_job "$2")"; shift 2 ;;
+        --clear|-c) MODE="clear"; shift ;;
+        --recent|-r) MODE="recent"; shift ;;
+        *) shift ;;
+      esac
+    done
+    LFILE="$(job_log_file "$JOB_NAME")"
+    umask 000
+    touch "$LFILE" 2>/dev/null || true
+    case "$MODE" in
+      clear)
+        if runner_alive; then
+          enqueue_request "clear-logs" "$JOB_NAME"
+        else
+          : > "$LFILE"
+        fi
+        echo "Cleared logs for job '$JOB_NAME'."
+        ;;
+      recent)
+        tail -n 50 "$LFILE"
+        ;;
+      follow)
+        echo "== Streaming job '$JOB_NAME' ($LFILE) — Ctrl+C exits viewer without stopping job =="
+        tail -n 50 -f "$LFILE"
+        ;;
+    esac
+    ;;
+
+  doctor)
+    echo "== GhostDesk Separate Monitor & Isolation Diagnostics =="
+    id "$BG_USER" >/dev/null 2>&1 && echo "[OK]   Isolated macOS user '$BG_USER' exists" || echo "[FAIL] User '$BG_USER' missing (re-run ./install.sh)"
+    [ -x "$CTL_DIR/runner.sh" ] && echo "[OK]   Aqua multi-job daemon '$CTL_DIR/runner.sh' installed" || echo "[FAIL] '$CTL_DIR/runner.sh' missing"
+    if [ -x "$VDISPLAY_BIN" ]; then
+      echo "[OK]   Native CGVirtualDisplay binary compiled ($VDISPLAY_BIN)"
+      echo "       Primary monitor(s): $("$VDISPLAY_BIN" --info 2>/dev/null | head -n 1)"
+    else
+      echo "[INFO] Native vdisplay binary not compiled (Xcode CLT absent); using macOS built-in session virtual display"
+    fi
+    nc -z localhost 22 >/dev/null 2>&1 && echo "[OK]   Remote Login (SSH port 22) is ON" || echo "[FAIL] Remote Login (SSH port 22) is OFF"
+    nc -z localhost 5900 >/dev/null 2>&1 && echo "[OK]   Screen Sharing (port 5900) is ON" || echo "[FAIL] Screen Sharing (port 5900) is OFF"
+    if [ -f "$KEY_PATH" ] && ssh -i "$KEY_PATH" -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost true >/dev/null 2>&1; then
+      echo "[OK]   Passwordless loopback SSH verified"
+    else
+      echo "[FAIL] Passwordless loopback SSH failed (check Remote Login & ~/.ssh/authorized_keys)"
+    fi
+    if [ "$(defaults read com.apple.ScreenSharing NSAppSleepDisabled 2>/dev/null)" = "1" ]; then
+      echo "[OK]   App Nap disabled for background display link"
+    else
+      echo "[WARN] App Nap flag not yet set on ScreenSharing (auto-set on 'ghostdesk boot')"
+    fi
+    HOME_MODE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 'unknown')"
+    if [ "$HOME_MODE" = "700" ]; then
+      echo "[OK]   Primary home folder locked to 700 (isolated user cannot read it)"
+    else
+      echo "[WARN] Primary home folder mode is $HOME_MODE; run 'chmod 700 ~' to block '$BG_USER' from reading it"
+    fi
+    if runner_alive; then
+      echo "[OK]   Separate monitor Aqua session is ACTIVE ($(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null))"
+    else
+      echo "[WARN] Separate monitor Aqua session INACTIVE (run 'ghostdesk boot' and sign into '$BG_USER')"
+    fi
+    ;;
+
+  shutdown)
+    if runner_alive; then
+      enqueue_request "stop-all"
+      sleep 0.8
+    fi
+    pkill -u "$(id -un)" -f "ssh .*5901:localhost:5900" 2>/dev/null || true
+    if [ -f "$CAFF_PID_FILE" ]; then
+      kill "$(cat "$CAFF_PID_FILE")" 2>/dev/null || true
+      rm -f "$CAFF_PID_FILE"
+    fi
+    osascript -e 'quit app "Screen Sharing"' 2>/dev/null || true
+    echo "Stopped all jobs, viewer connection, loopback tunnel, and sleep guard."
+    ;;
+
+  version|--version|-v)
+    echo "GhostDesk $GHOSTDESK_VERSION"
+    ;;
+
+  help|--help|-h|"")
+    print_help
+    ;;
+
+  *)
+    echo "Unknown command: $1"
+    echo ""
+    print_help
+    exit 1
+    ;;
+esac

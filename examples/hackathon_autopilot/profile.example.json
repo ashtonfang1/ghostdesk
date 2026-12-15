@@ -1,0 +1,18 @@
+{
+  "full_name": "Alex Rivera",
+  "email": "alex@example.com",
+  "github_username": "alexrivera",
+  "github_org_or_owner": "alexrivera",
+  "portfolio_url": "https://alexrivera.dev",
+  "linkedin_url": "https://linkedin.com/in/alexrivera",
+  "location": "New York, NY",
+  "role": "Full-Stack & AI Engineer",
+  "team_status": "Working solo",
+  "short_bio": "Builder focused on real-time developer tools, computer vision, and applied AI.",
+  "skills": ["TypeScript", "Python", "React", "FastAPI", "WebSockets", "Computer Vision"],
+  "motivation_template": "Excited to build and ship an end-to-end working prototype during the hackathon and demo it live.",
+  "browser_profile_dir": "/Users/Shared/ghostdesk/workspace/.browser_profile",
+  "projects_root_dir": "/Users/Shared/ghostdesk/workspace/hackathon_runs",
+  "preferred_code_cli": "auto",
+  "auto_click_final_submit": true
+}
