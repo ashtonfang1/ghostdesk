@@ -23,7 +23,7 @@ usage() {
   echo "  --hidpi              Start Monitor 1 in HiDPI mode (higher RAM cost)"
   echo "  --name \"<label>\"     Name for Monitor 1 [default: Monitor 1]"
   echo "  --no-create          Install the runtime only; do not create Monitor 1 now"
-  echo "  --non-interactive    Never prompt (skip the sharing-toggle pause)"
+  echo "  --non-interactive    Never prompt (skip the sharing-toggle pause and make a random monitor password)"
   echo ""
   echo "GhostDesk treats your current primary desktop as Monitor 0 (read-only, protected)."
   echo "Virtual monitors 1..N are created on demand and gated strictly by live hardware RAM."
@@ -294,6 +294,7 @@ if [ "$NO_CREATE" -eq 0 ] && [ ${#existing_ids[@]} -eq 0 ]; then
   create_args=(monitor create --resolution "${VD_WIDTH}x${VD_HEIGHT}" --profile "$PROFILE")
   [ "$HIDPI" -eq 1 ] && create_args+=(--hidpi)
   [ -n "$MONITOR_NAME" ] && create_args+=(--name "$MONITOR_NAME")
+  [ "$NON_INTERACTIVE" -eq 1 ] && create_args+=(--random-password)
   if ! "$BIN_DIR/ghostdesk" "${create_args[@]}"; then
     echo ""
     echo "Note: Monitor 1 was not created now (RAM gate refused or account setup was cancelled)."
@@ -334,10 +335,33 @@ echo ""
 echo ""
 "$BIN_DIR/ghostdesk" doctor
 echo ""
+if [ ${#existing_ids[@]} -gt 0 ]; then
+  for mid in "${existing_ids[@]}"; do
+    if "$BIN_DIR/ghostdesk" monitor password "$mid" 2>/dev/null | grep -q "Password: same as your Mac login password"; then
+      continue
+    fi
+    if [ "$NON_INTERACTIVE" -eq 0 ] && [ -t 0 ]; then
+      printf "Monitor %s still has its own login password. Use your Mac login password for it now? [Y/n] " "$mid"
+      reply=""
+      read -r reply || reply="n"
+      case "$reply" in
+        [nN]*) ;;
+        *)
+          if "$BIN_DIR/ghostdesk" monitor password "$mid" --reset; then
+            continue
+          fi
+          ;;
+      esac
+    fi
+    echo "Note: Monitor $mid still has its own login password. To use your Mac login password instead:"
+    echo "      ghostdesk monitor password $mid --reset"
+    echo ""
+  done
+fi
 echo "Installation complete!"
 echo "Next steps:"
 echo "  1. source ~/.zshrc"
-echo "  2. ghostdesk -m 1 boot        Sign in with the password from 'ghostdesk monitor password 1'"
+echo "  2. ghostdesk -m 1 boot        Sign in as ghostdesk1 with your Mac login password (or run 'ghostdesk monitor password 1')"
 echo "  3. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "  4. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""

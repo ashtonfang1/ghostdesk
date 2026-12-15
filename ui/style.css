@@ -1073,6 +1073,12 @@ select.text-input {
   color: var(--faint);
 }
 
+.field-hint {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--faint);
+}
+
 .field-row {
   display: flex;
   gap: 10px;
@@ -1092,6 +1098,10 @@ select.text-input {
 
 .advanced[open] summary {
   margin-bottom: 8px;
+}
+
+.advanced .check-field + .check-field {
+  margin-top: 7px;
 }
 
 .check-field {
@@ -1326,6 +1336,10 @@ select.text-input {
 
   .field-row {
     flex-direction: column;
+  }
+
+  .field-row .field {
+    flex: 0 0 auto;
   }
 
   .detail-grid {

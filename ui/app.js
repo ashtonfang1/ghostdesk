@@ -68,6 +68,9 @@
     addCustomRes: $('add-custom-res'),
     customResField: $('custom-res-field'),
     addProfile: $('add-profile'),
+    addRandomPw: $('add-randompw'),
+    addMacPw: $('add-macpw'),
+    addMacPwField: $('add-macpw-field'),
     addHidpi: $('add-hidpi'),
     planBox: $('plan-box'),
     planTitle: $('plan-title'),
@@ -612,7 +615,7 @@
 
   /* ---------- Add monitor modal ---------- */
 
-  function addPayload() {
+  function basePayload() {
     var res = els.addResolution.value;
     if (res === 'custom') res = els.addCustomRes.value.trim();
     return {
@@ -621,6 +624,26 @@
       hidpi: Boolean(els.addHidpi.checked),
       name: els.addName.value.trim(),
     };
+  }
+
+  function planPayload() {
+    var payload = basePayload();
+    payload.action = 'plan';
+    return payload;
+  }
+
+  function createPayload() {
+    var payload = basePayload();
+    if (!els.addRandomPw.checked) payload.mac_password = els.addMacPw.value;
+    return payload;
+  }
+
+  function clearCreateError() {
+    if (els.createResult.hidden || state.created) return;
+    els.createResult.hidden = true;
+    els.createResult.className = 'create-result';
+    els.createResult.replaceChildren();
+    if (els.planBox.classList.contains('fail')) schedulePlan();
   }
 
   function setPlan(kind, title, text, details) {
@@ -675,8 +698,7 @@
     els.createResult.hidden = true;
     els.createResult.replaceChildren();
     setPlan('waiting', 'Checking memory…', 'This takes a moment.');
-    var payload = addPayload();
-    payload.action = 'plan';
+    var payload = planPayload();
     apiPost('/api/monitors', payload)
       .then(function (data) {
         if (seq !== state.planSeq) return;
@@ -716,6 +738,9 @@
     state.creating = false;
     state.created = false;
     els.addName.value = '';
+    els.addMacPw.value = '';
+    els.addRandomPw.checked = false;
+    els.addMacPwField.hidden = false;
     els.btnCreate.textContent = 'Create monitor';
     els.btnCreate.disabled = true;
     els.customResField.hidden = els.addResolution.value !== 'custom';
@@ -730,6 +755,9 @@
     els.planSeq += 1;
     els.createResult.hidden = true;
     els.createResult.replaceChildren();
+    els.addMacPw.value = '';
+    els.addRandomPw.checked = false;
+    els.addMacPwField.hidden = false;
     var back = state.modalReturnFocus || els.btnAdd;
     state.modalReturnFocus = null;
     setTimeout(function () {
@@ -765,8 +793,16 @@
       return;
     }
     if (!state.planFits || state.creating) return;
+    if (!els.addRandomPw.checked && !els.addMacPw.value) {
+      els.createResult.hidden = false;
+      els.createResult.className = 'create-result error';
+      els.createResult.replaceChildren();
+      els.createResult.append(el('strong', null, 'Enter your Mac login password, or choose a separate password.'));
+      els.addMacPw.focus();
+      return;
+    }
     state.creating = true;
-    var payload = addPayload();
+    var payload = createPayload();
     payload.action = 'create';
     els.btnCreate.disabled = true;
     els.btnCreate.textContent = 'Creating…';
@@ -775,6 +811,7 @@
         state.creating = false;
         state.created = true;
         state.planFits = true;
+        els.addMacPw.value = '';
         setPlan('ok', 'Created', 'The new monitor is ready.');
         var out = data.output || '';
         var made = /Created Monitor (\d+):\s*'([^']*)'/.exec(out);
@@ -785,10 +822,14 @@
         els.createResult.className = 'create-result success';
         els.createResult.replaceChildren();
         els.createResult.append(el('strong', null, title));
-        var login = /Login:\s+user\s+'([^']+)',\s+password:\s*(\S+)/.exec(out);
+        var login = /Login:\s+user\s+'([^']+)',\s+password:\s*([^\n]+)/.exec(out);
         if (login) {
+          var pass = login[2].trim();
+          var passText = /^same as your Mac login password$/i.test(pass)
+            ? 'your Mac login password'
+            : 'password ' + pass;
           els.createResult.append(el('span', 'result-sub',
-            'Sign in as ' + login[1] + ' with password ' + login[2] + ' when the screen opens.'));
+            'Sign in as ' + login[1] + ' with ' + passText + ' when the screen opens.'));
         } else {
           els.createResult.append(el('span', 'result-sub', 'It will appear in the monitor list.'));
         }
@@ -965,6 +1006,11 @@
   els.addProfile.addEventListener('change', schedulePlan);
   els.addHidpi.addEventListener('change', schedulePlan);
   els.addCustomRes.addEventListener('input', schedulePlan);
+  els.addRandomPw.addEventListener('change', function () {
+    els.addMacPwField.hidden = els.addRandomPw.checked;
+    clearCreateError();
+  });
+  els.addMacPw.addEventListener('input', clearCreateError);
 
   document.addEventListener('keydown', function (e) {
     if (!els.modal.hidden) {

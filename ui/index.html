@@ -132,8 +132,17 @@
           <span>Custom size</span>
           <input id="add-custom-res" class="text-input" type="text" maxlength="12" placeholder="e.g. 1600x900" autocomplete="off">
         </label>
+        <label class="field" id="add-macpw-field">
+          <span>Mac login password <em>not saved</em></span>
+          <input id="add-macpw" class="text-input" type="password" maxlength="1024" autocomplete="off" aria-describedby="add-macpw-hint" placeholder="Your Mac login password">
+          <small id="add-macpw-hint" class="field-hint">GhostDesk uses it once to give this monitor the same login password. It does not save it.</small>
+        </label>
         <details class="advanced">
           <summary>More options</summary>
+          <label class="check-field">
+            <input id="add-randompw" type="checkbox">
+            <span>Generate a separate password for this monitor</span>
+          </label>
           <label class="check-field">
             <input id="add-hidpi" type="checkbox">
             <span>Sharper text (HiDPI). This uses more memory.</span>

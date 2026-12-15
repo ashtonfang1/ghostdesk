@@ -10,7 +10,9 @@ Browsing is read-only. Explicit buttons run these CLI actions:
   - Start / Open screen / Hide screen / Stop; Make default, Rename and Remove in More info
   - Create monitor (strictly gated by ``ghostdesk monitor plan/create``; there is no
     force option); the RAM check runs automatically and returns plain-language
-    summaries from ``describe_plan_short`` plus structured plan JSON
+    summaries from ``describe_plan_short`` plus structured plan JSON. The create
+    form can pass the user's Mac login password (sent to the CLI on stdin only,
+    never logged or stored) so the new monitor account uses the same password.
 
 The server binds 127.0.0.1 and requires a per-run token for the dashboard,
 API reads, previews and actions. The token is written to a 0600 file in the
@@ -179,6 +181,31 @@ def format_gib(value) -> str:
     except (TypeError, ValueError):
         number = 0.0
     return f"{number:.2f} GiB"
+
+
+def login_user_name() -> str:
+    login_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
+    if not login_user:
+        try:
+            import pwd
+            login_user = pwd.getpwuid(os.getuid()).pw_name
+        except Exception:  # noqa: BLE001
+            login_user = ""
+    return login_user
+
+
+def mac_password_error(value) -> str | None:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str):
+        return "Enter your Mac login password, or choose a separate password."
+    if "\n" in value or "\r" in value:
+        return "The password cannot contain a line break."
+    if "\x00" in value:
+        return "The password contains a character that cannot be used."
+    if len(value) > 1024:
+        return "That password is too long."
+    return None
 
 
 def describe_plan_short(plan: dict) -> str:
@@ -371,13 +398,7 @@ class MonitorService:
         the login user through ``GHOSTDESK_LOGIN_USER``.
         """
         if sys.platform == "darwin" and os.geteuid() != 0 and shutil.which("osascript"):
-            login_user = os.environ.get("SUDO_USER") or os.environ.get("USER") or ""
-            if not login_user:
-                try:
-                    import pwd
-                    login_user = pwd.getpwuid(os.getuid()).pw_name
-                except Exception:  # noqa: BLE001
-                    login_user = ""
+            login_user = login_user_name()
             parts: list[str] = []
             if login_user:
                 parts.append(f"GHOSTDESK_LOGIN_USER={shlex.quote(login_user)}")
@@ -397,6 +418,24 @@ class MonitorService:
             except (OSError, subprocess.TimeoutExpired):
                 return None
         return self._run_cli(args, timeout=timeout)
+
+    def _run_cli_with_password(self, args: list[str], password: str, timeout: float = 240.0):
+        """Run the create CLI with the Mac login password supplied on stdin."""
+        env = os.environ.copy()
+        login_user = login_user_name()
+        if login_user:
+            env["GHOSTDESK_LOGIN_USER"] = login_user
+        try:
+            return subprocess.run(
+                [self.cli_path, *args, "--mac-password-stdin"],
+                input=password + "\n",
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                env=env,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
 
     def _monitors_snapshot(self) -> dict:
         proc = self._run_cli(["monitors", "--json"], timeout=8.0)
@@ -712,19 +751,41 @@ class MonitorService:
                 return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}
             hidpi = bool(payload.get("hidpi"))
             name = clean_name(payload.get("name"))
+            mac_password = payload.get("mac_password")
+            pw_error = mac_password_error(mac_password)
+            if pw_error:
+                return 400, {"ok": False, "error": pw_error, "friendly": pw_error}
+            use_mac_password = isinstance(mac_password, str) and mac_password != ""
             args = ["monitor", "create", "--resolution", resolution, "--profile", profile]
             if hidpi:
                 args.append("--hidpi")
             if name:
                 args += ["--name", name]
-            proc = self._run_cli_elevated(args, timeout=240.0)
+            if use_mac_password:
+                proc = self._run_cli_with_password(args, mac_password, timeout=240.0)
+            else:
+                proc = self._run_cli_elevated(args, timeout=240.0)
             if proc is None:
                 return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 message = out or f"ghostdesk monitor create exited with {proc.returncode}"
+                low = message.lower()
+                if use_mac_password:
+                    if "did not match your mac login password" in low:
+                        return 400, {
+                            "ok": False,
+                            "error": "Error: that did not match your Mac login password. Nothing was changed.",
+                            "friendly": "That did not match your Mac login password. Nothing was changed.",
+                        }
+                    if "no mac login password was received" in low:
+                        return 400, {
+                            "ok": False,
+                            "error": "Error: no Mac login password was received. Nothing was changed.",
+                            "friendly": "Enter your Mac login password, or choose a separate password.",
+                        }
                 friendly = summarize_cli_error(message)
-                if "refused:" in message.lower():
+                if "refused:" in low:
                     plan_args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
                     if hidpi:
                         plan_args.append("--hidpi")
@@ -732,6 +793,14 @@ class MonitorService:
                     plan_data = parse_json_output(plan_proc.stdout) if plan_proc is not None else {}
                     if "fits" in plan_data and not plan_data.get("fits"):
                         friendly = describe_plan_short(plan_data)
+                    return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
+                if use_mac_password:
+                    # Never return raw CLI/sysadminctl output on this path: it could echo the Mac password.
+                    return 500, {
+                        "ok": False,
+                        "error": "",
+                        "friendly": "GhostDesk could not create the monitor. Check that your Mac login password is correct, then try again. For full details, run 'ghostdesk monitor create' in Terminal.",
+                    }
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
             with self._lock:
                 self._last_refresh = 0.0

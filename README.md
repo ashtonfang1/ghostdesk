@@ -33,9 +33,10 @@ The installer:
 2. Compiles `src/vdisplay.m` (when `clang` is available) and installs the **GhostDesk Sessions.app** wrapper.
 3. Creates the passwordless loopback SSH tunnel key.
 4. Locks your primary home folder to `700` so isolated accounts cannot read it.
-5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`).
+5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`). In a Terminal it asks once for your Mac login password (hidden, not saved) and uses it for the new monitor login.
+6. On updates, offers to switch each existing monitor that still has its own password to your Mac login password.
 
-Options: `./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name "<label>"] [--no-create] [--non-interactive]`.
+Options: `./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name "<label>"] [--no-create] [--non-interactive]`. `--non-interactive` skips prompts and makes a random monitor password.
 
 Uninstall with `./uninstall.sh` (stops all virtual monitors, removes runtime files and LaunchAgents, keeps local macOS users and never touches Monitor 0).
 
@@ -44,9 +45,9 @@ Uninstall with `./uninstall.sh` (stops all virtual monitors, removes runtime fil
 ```bash
 ghostdesk monitors                     # Monitor 0 + virtual monitors 1..N + RAM bar
 ghostdesk monitor plan --resolution 4k --hidpi --profile heavy
-ghostdesk monitor create --resolution 1440p --profile standard --name "Whatever"
+ghostdesk monitor create --resolution 1440p --profile standard --name "Whatever"  # asks once for your Mac password
 ghostdesk -m 1 boot                    # RAM gate + tunnel + Screen Sharing viewer
-ghostdesk monitor password 1           # login password for ghostdesk1
+ghostdesk monitor password 1           # shows which password ghostdesk1 uses
 ghostdesk -m 1 hide                    # invisible after sign-in
 ghostdesk -m 1 exec "uname -a"
 ghostdesk monitor rename 1 "General"
@@ -70,17 +71,18 @@ ghostdesk ui                           # web app at http://127.0.0.1:4780/
 ```bash
 ghostdesk monitors [--json]                                  # alias: ghostdesk list / ghostdesk monitor list
 ghostdesk monitor plan [--resolution WxH|preset] [--hidpi] [--profile light|standard|heavy] [--json]
-ghostdesk monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"]
+ghostdesk monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"] [--random-password]
 ghostdesk monitor remove <ID> [--delete-user]
 ghostdesk monitor rename <ID> "<new name>"
-ghostdesk monitor password <ID> [--reset]
+ghostdesk monitor password <ID> [--reset [--random]]
 ghostdesk monitor repair <ID>
 ```
 
 - **Resolution presets:** `1080p` (1920×1080), `1440p` (2560×1440), `4k` (3840×2160), `ultrawide` (3440×1440), or `WxH` from 640×480 to 7680×4320.
 - **Profiles:** `light` (idle desktop / CLI-GUI bridge), `standard` (headed browser, automation, dev server — default), `heavy` (3D client, multi-tab Playwright + builds, 4K capture).
 - **Naming:** `NAME` and `LABEL` are stored in `monitors/m<ID>/monitor.env`; `-m` / `--monitor` / `GHOSTDESK_MONITOR` accept an ID, `m<ID>`, or a name (case-insensitive). Names are trimmed to 48 characters; control characters and `< > & " ' \` $ / \` are removed and spaces are collapsed. `ghostdesk use <ID|name>` writes `default_monitor`. Legacy `--session/-s` is accepted as an alias for `--monitor`.
-- **What `monitor create` does:** runs the RAM gate first (nothing is changed on refusal), picks the next free ID, probes a free tunnel port starting at `5900 + ID`, creates `ghostdesk<ID>` via `sudo sysadminctl -addUser`, adds it to `com.apple.access_ssh` and `com.apple.access_screensharing` when those groups exist, writes `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` passing `m<ID>` to `runner.sh` (`LimitLoadToSessionType = Aqua`), and creates the private state folder `/Users/Shared/ghostdesk/monitors/m<ID>/` (host-owned, sticky `1700`, with least-privilege ACLs for the isolated user: read-only on `monitor.env`/`display.env`, read-write only on `workspace/`, `jobs/`, `queue/` and runtime state files) with `jobs/`, `queue/`, `workspace/`, `worker.env`, `display.env`, `display_state`, `runner.log`. The generated login password is saved in `monitors/m<ID>/login_password` (mode `600`, host-only).
+- **Login password:** new monitors use your Mac login password by default. In a Terminal, `monitor create` (and `monitor password <ID> --reset`) asks once with hidden input: `Mac login password for '<you>' (hidden):`. GhostDesk checks it, uses it for `ghostdesk<ID>`, and does not save it. `monitors/m<ID>/login_password` (mode `600`, host-only) then holds only the marker `__MAC_LOGIN_PASSWORD__`. To make a separate random password instead, use `monitor create --random-password` or `monitor password <ID> --reset --random`; that password is saved in `login_password`. With no terminal attached (scripts, automation), `monitor create` makes a random password. The web app's Add monitor form asks for your Mac login password and passes it to the CLI on stdin only; tick *More options → Generate a separate password* to get a random one instead.
+- **What `monitor create` does:** runs the RAM gate first (nothing is changed on refusal), picks the next free ID, probes a free tunnel port starting at `5900 + ID`, creates `ghostdesk<ID>` via `sudo sysadminctl -addUser`, adds it to `com.apple.access_ssh` and `com.apple.access_screensharing` when those groups exist, writes `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` passing `m<ID>` to `runner.sh` (`LimitLoadToSessionType = Aqua`), and creates the private state folder `/Users/Shared/ghostdesk/monitors/m<ID>/` (host-owned, sticky `1700`, with least-privilege ACLs for the isolated user: read-only on `monitor.env`/`display.env`, read-write only on `workspace/`, `jobs/`, `queue/` and runtime state files) with `jobs/`, `queue/`, `workspace/`, `worker.env`, `display.env`, `display_state`, `runner.log`.
 - **Viewers:** each boot launches an independent Screen Sharing client: `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"`, so multiple virtual monitors stay alive side by side.
 - **Remove:** stops jobs, boots out the LaunchAgent/session, kills the tunnel, deletes `monitors/m<ID>/`. `--delete-user` also deletes the macOS user. Monitor 0 can never be removed.
 
@@ -178,7 +180,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
 - Shows **Monitor 0** as a read-only *Your desktop* card, then every virtual monitor with a live preview, name and status.
 - The Memory panel shows used/free RAM, safe RAM for new monitors and a plain pressure label: `Memory OK`, `Memory tight` or `Memory very low`.
 - Main buttons: **Start monitor / Open screen**, **Hide screen**, **Stop**. *More info* holds the monitor name, account, screen, folder, jobs, **Make default** and **Remove monitor** (with confirmation).
-- **Add monitor** checks RAM automatically for the chosen screen and workload, shows a plain *Fits in your memory* or *Not enough memory right now* message (with optional details), and enables **Create monitor** only when the RAM gate passes. After creation it shows the sign-in name and password.
+- **Add monitor** checks RAM automatically for the chosen screen and workload, shows a plain *Fits in your memory* or *Not enough memory right now* message (with optional details), and enables **Create monitor** only when the RAM gate passes. It asks for your Mac login password (not saved) so the new monitor uses the same login; *More options → Generate a separate password* makes a random one instead. After creation it shows the sign-in name and which password to use.
 - Errors in the web app are shown as short plain sentences. For example, a memory-pressure refusal reads *"Memory pressure is WARN. Close some apps or wait a minute, then try again."*
 - Browsing is read-only; only explicit buttons run CLI actions. The server binds `127.0.0.1` and requires the per-run token from `~/.ghostdesk_ui_token_<port>` (mode `600`) for the dashboard, API, previews and actions. Monitor 0 actions are rejected with HTTP 403.
 - On macOS, creating a monitor from the web app uses the standard administrator prompt (`osascript … with administrator privileges`) so `sysadminctl`/`launchctl` work without a terminal.
@@ -195,7 +197,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
 └── monitors/
     └── m<ID>/
         ├── monitor.env      # host-owned metadata: MONITOR_ID, NAME, LABEL, BG_USER=ghostdesk<ID>, TUNNEL_PORT, PROFILE, CREATED_AT
-        ├── login_password   # mode 600 (generated on account creation)
+        ├── login_password   # mode 600: random password, or __MAC_LOGIN_PASSWORD__ when your Mac password is used
         ├── display.env      # VD_WIDTH, VD_HEIGHT, VD_REFRESH, VD_HIDPI
         ├── display_state, vdisplay.pid, runner.pid, worker.env
         ├── queue/, jobs/, workspace/
@@ -207,7 +209,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
 ## Security model
 
 - Each monitor runs as a separate local macOS user; your home folder is locked to `700`.
-- Each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `login_password` (mode `600`) stays host-only.
+- Each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `login_password` (mode `600`) stays host-only. GhostDesk does not save your Mac login password.
 - GhostDesk reads env files without evaluating them, so monitor-user-writable state cannot execute commands as your primary user.
 - Loopback tunnels bind `127.0.0.1`; Screen Sharing stays on localhost.
 - The web app requires a per-run random token; tokens are never logged or committed.
@@ -220,7 +222,7 @@ See [SECURITY.md](SECURITY.md) for details.
 - **"Remote Login (SSH) or Screen Sharing is currently OFF"** — enable both in System Settings → General → Sharing and keep Remote Management off.
 - **Monitor stays offline after sign-in** — your Mac may have reached its concurrent GUI login session limit. Stop an idle monitor (`ghostdesk -m <ID> shutdown`) or reboot, then `boot` again. Check `ghostdesk doctor`.
 - **Create or boot refused** — read the `REFUSED` line and the `What to do` steps. If memory pressure is `WARN`/`CRITICAL`, close apps or wait (GhostDesk starts new monitors only when pressure returns to `NORMAL`). If RAM is short, pick a smaller `--resolution`, use `--profile light`, or stop a running monitor. The check prints `Needs`, `Safe to use` and options that fit right now.
-- **Forgot a monitor's login password** — `ghostdesk monitor password <ID>` shows it; `--reset` sets a new one.
+- **Forgot a monitor's login password** — `ghostdesk monitor password <ID>` shows the saved password or says it is your Mac login password. `ghostdesk monitor password <ID> --reset` sets it to your Mac login password (asks once, hidden). Add `--random` for a new random password. Monitors created before this change keep their own password until you run the reset command once.
 - **Preview unavailable** — grant Screen Recording to `/bin/zsh` inside that monitor's user session, or check `ghostdesk -m <ID> logs`.
 
 ## Development & checks

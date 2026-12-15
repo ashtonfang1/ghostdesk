@@ -18,6 +18,12 @@ priv() {
     "$@"
     return $?
   fi
+  # Set only after the Mac password was read and checked in this process.
+  # It stays a shell variable (not exported), so child shells do not inherit it.
+  if [ -n "${_GD_ADMIN_PW:-}" ] && command -v sudo >/dev/null 2>&1; then
+    printf '%s\n' "$_GD_ADMIN_PW" | sudo -S -p '' "$@"
+    return $?
+  fi
   if [ ! -t 0 ] && command -v osascript >/dev/null 2>&1; then
     local _pc="" _pa _pcmd
     for _pa in "$@"; do
@@ -453,8 +459,13 @@ print_session_limit_diagnostic() {
   local waited="${1:-24}"
   echo ""
   echo "ERROR: The Aqua GUI session for '$BG_USER' did not come up within ${waited}s."
-  echo "  - If you have not signed in yet, enter the password from 'ghostdesk monitor password $MONITOR_ID'"
-  echo "    in the Screen Sharing window."
+  if login_password_is_mac; then
+    echo "  - If you have not signed in yet, sign in as '$BG_USER' with your Mac login password"
+    echo "    in the Screen Sharing window."
+  else
+    echo "  - If you have not signed in yet, enter the password from 'ghostdesk monitor password $MONITOR_ID'"
+    echo "    in the Screen Sharing window."
+  fi
   echo "  - If sign-in succeeds but this monitor stays offline, macOS may have reached its concurrent"
   echo "    GUI login session limit (each GhostDesk monitor is a separate Aqua login)."
   echo "    Stop an idle monitor with 'ghostdesk -m <ID> shutdown', or restart the Mac, then retry:"
@@ -637,6 +648,72 @@ generate_password() {
     out="Gd9${out[1,17]}"
   fi
   echo "$out"
+}
+
+# Written to login_password instead of a secret when the monitor account uses
+# the primary user's Mac login password. GhostDesk never stores that password.
+MAC_PW_MARKER="__MAC_LOGIN_PASSWORD__"
+
+login_password_is_mac() {
+  [ -n "${LOGIN_PW_FILE:-}" ] && [ -s "$LOGIN_PW_FILE" ] && [ "$(cat "$LOGIN_PW_FILE" 2>/dev/null)" = "$MAC_PW_MARKER" ]
+}
+
+# Check an entered Mac login password without relying on a cached sudo ticket.
+check_mac_password() {
+  local pw="$1"
+  if [ "$(id -u)" -eq 0 ] || [ "$PRIV_SUDO" -eq 0 ]; then
+    return 0
+  fi
+  [ -n "$pw" ] || return 1
+  command -v sudo >/dev/null 2>&1 || return 1
+  sudo -k >/dev/null 2>&1 || true
+  printf '%s\n' "$pw" | sudo -S -p '' -v >/dev/null 2>&1
+}
+
+# Ask for the Mac login password on the terminal (hidden input, up to 3 tries).
+# On success it sets MAC_PASSWORD for the caller.
+prompt_mac_password() {
+  local prompt="$1" tries=1 mac_pw=""
+  MAC_PASSWORD=""
+  while [ "$tries" -le 3 ]; do
+    mac_pw=""
+    printf '%s' "$prompt" >&2
+    if ! IFS= read -rs mac_pw; then
+      echo "" >&2
+      echo "Cancelled. Nothing was changed." >&2
+      return 1
+    fi
+    echo "" >&2
+    if [ -n "$mac_pw" ] && check_mac_password "$mac_pw"; then
+      MAC_PASSWORD="$mac_pw"
+      return 0
+    fi
+    if [ -z "$mac_pw" ]; then
+      echo "The password cannot be empty." >&2
+    elif [ "$tries" -lt 3 ]; then
+      echo "That did not match your Mac login password. Try again." >&2
+    fi
+    tries=$((tries + 1))
+  done
+  echo "Error: that did not match your Mac login password. Nothing was changed." >&2
+  return 1
+}
+
+# Read the Mac login password from standard input (one line) for the web app.
+read_mac_password_stdin() {
+  local mac_pw=""
+  MAC_PASSWORD=""
+  IFS= read -r mac_pw || true
+  if [ -z "$mac_pw" ]; then
+    echo "Error: no Mac login password was received. Nothing was changed." >&2
+    return 1
+  fi
+  if ! check_mac_password "$mac_pw"; then
+    echo "Error: that did not match your Mac login password. Nothing was changed." >&2
+    return 1
+  fi
+  MAC_PASSWORD="$mac_pw"
+  return 0
 }
 
 grant_access_groups() {
@@ -948,7 +1025,7 @@ cmd_monitor_plan() {
 }
 
 cmd_monitor_create() {
-  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL=""
+  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL="" PW_MODE="auto"
   while [ $# -gt 0 ]; do
     case "$1" in
       --resolution|-r) [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }; RES_SPEC="$2"; shift 2 ;;
@@ -959,6 +1036,9 @@ cmd_monitor_create() {
       --profile=*) PROFILE="${1#*=}"; shift ;;
       --name) NAME_VAL="${2:-}"; shift 2 ;;
       --name=*) NAME_VAL="${1#*=}"; shift ;;
+      --random-password) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="random"; shift ;;
+      --mac-password) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac"; shift ;;
+      --mac-password-stdin) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac-stdin"; shift ;;
       *) echo "Unknown option for 'monitor create': $1" >&2; exit 1 ;;
     esac
   done
@@ -967,6 +1047,10 @@ cmd_monitor_create() {
     exit 1
   fi
   case "$PROFILE" in light|standard|heavy) ;; *) echo "Invalid profile '$PROFILE'. Use light, standard, or heavy." >&2; exit 1 ;; esac
+  if [ "$PW_MODE" = "mac" ] && [ ! -t 0 ]; then
+    echo "Error: --mac-password needs a Terminal window (hidden prompt). Use --random-password in scripts." >&2
+    exit 1
+  fi
   local W="$NEW_W" H="$NEW_H"
   NAME_VAL="$(sanitize_label "$NAME_VAL")"
   local NEXT_ID="$(next_monitor_id)"
@@ -983,7 +1067,6 @@ cmd_monitor_create() {
     exit 1
   fi
 
-  ensure_monitors_dir
   local PORT=""
   PORT="$(find_free_tunnel_port "$NEXT_ID")"
   if [ -z "$PORT" ]; then
@@ -992,22 +1075,81 @@ cmd_monitor_create() {
   fi
   local NEW_USER="ghostdesk$NEXT_ID"
   local NEW_DIR="$MONITORS_DIR/m$NEXT_ID"
+  local sysadmin_bin=""
+  sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
+  [ -z "$sysadmin_bin" ] && [ -x /usr/sbin/sysadminctl ] && sysadmin_bin=/usr/sbin/sysadminctl
+
+  local ACCOUNT_EXISTS=0
+  if id "$NEW_USER" >/dev/null 2>&1; then ACCOUNT_EXISTS=1; fi
+  local NEEDS_PW=0
+  if [ -n "$sysadmin_bin" ]; then
+    if [ "$ACCOUNT_EXISTS" -eq 0 ] || [ ! -s "$NEW_DIR/login_password" ]; then
+      NEEDS_PW=1
+    fi
+  fi
+
+  # Pick the login password before any files or accounts change.
+  local pw="" pw_is_mac=0
+  if [ "$NEEDS_PW" -eq 1 ]; then
+    local use_mac_pw=0
+    case "$PW_MODE" in
+      random) use_mac_pw=0 ;;
+      mac|mac-stdin) use_mac_pw=1 ;;
+      *)
+        if [ -t 0 ]; then use_mac_pw=1; else use_mac_pw=0; fi
+        ;;
+    esac
+    if [ "$use_mac_pw" -eq 1 ]; then
+      if [ "$PW_MODE" = "mac-stdin" ]; then
+        if ! read_mac_password_stdin; then
+          echo ""
+          echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
+          exit 1
+        fi
+      else
+        if [ "$PW_MODE" = "auto" ]; then
+          echo "Monitor $NEXT_ID will use your Mac login password for '$NEW_USER'."
+          echo "(GhostDesk asks once and does not save it. Use --random-password for a separate password.)"
+        fi
+        if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
+          echo ""
+          echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
+          exit 1
+        fi
+      fi
+      pw="$MAC_PASSWORD"
+      pw_is_mac=1
+      _GD_ADMIN_PW="$pw"
+    else
+      pw="$(generate_password)"
+    fi
+  fi
+
+  ensure_monitors_dir
   if ! mkdir -p "$NEW_DIR" "$NEW_DIR/jobs" "$NEW_DIR/queue" "$NEW_DIR/workspace" 2>/dev/null; then
     priv mkdir -p "$NEW_DIR" "$NEW_DIR/jobs" "$NEW_DIR/queue" "$NEW_DIR/workspace"
     priv chown -R "$LOGIN_USER:staff" "$NEW_DIR" 2>/dev/null || true
   fi
 
-  local pw="" CREATED_PW=0
-  local sysadmin_bin=""
-  sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
-  [ -z "$sysadmin_bin" ] && [ -x /usr/sbin/sysadminctl ] && sysadmin_bin=/usr/sbin/sysadminctl
-  if ! id "$NEW_USER" >/dev/null 2>&1; then
+  local CREATED_PW=0
+  if [ "$ACCOUNT_EXISTS" -eq 0 ]; then
     if [ -n "$sysadmin_bin" ]; then
-      pw="$(generate_password)"
-      echo "Creating isolated macOS account '$NEW_USER' for Monitor $NEXT_ID (sudo may ask for your password)..."
-      if ! priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw"; then
+      if [ "$pw_is_mac" -eq 1 ]; then
+        echo "Creating isolated macOS account '$NEW_USER' for Monitor $NEXT_ID..."
+      else
+        echo "Creating isolated macOS account '$NEW_USER' for Monitor $NEXT_ID (sudo may ask for your password)..."
+      fi
+      local add_ok=0
+      if [ "$pw_is_mac" -eq 1 ]; then
+        # Keep sysadminctl output off the screen so it can never echo the Mac password.
+        if priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw" >/dev/null 2>&1; then add_ok=1; fi
+      else
+        if priv "$sysadmin_bin" -addUser "$NEW_USER" -fullName "GhostDesk Monitor $NEXT_ID" -password "$pw"; then add_ok=1; fi
+      fi
+      if [ "$add_ok" -ne 1 ]; then
         echo "Error: Could not create macOS user '$NEW_USER'. Monitor $NEXT_ID was not created." >&2
         rm -rf "$NEW_DIR" 2>/dev/null || priv rm -rf "$NEW_DIR"
+        _GD_ADMIN_PW=""
         exit 1
       fi
       local chd=""
@@ -1022,7 +1164,6 @@ cmd_monitor_create() {
   else
     echo "Using existing macOS account '$NEW_USER' for Monitor $NEXT_ID."
     if [ -n "$sysadmin_bin" ] && [ ! -s "$NEW_DIR/login_password" ]; then
-      pw="$(generate_password)"
       if priv "$sysadmin_bin" -resetPasswordFor "$NEW_USER" -newPassword "$pw" >/dev/null 2>&1; then
         CREATED_PW=1
       else
@@ -1054,7 +1195,11 @@ EOF_DISP
   chmod 666 "$NEW_DIR/display.env" "$NEW_DIR/worker.env" "$NEW_DIR/display_state" "$NEW_DIR/runner.log" "$NEW_DIR/state" "$NEW_DIR/jobs/default.log" "$NEW_DIR/jobs/default.state" 2>/dev/null || true
   chmod 644 "$NEW_DIR/monitor.env" 2>/dev/null || true
   if [ "$CREATED_PW" -eq 1 ]; then
-    printf '%s\n' "$pw" > "$NEW_DIR/login_password"
+    if [ "$pw_is_mac" -eq 1 ]; then
+      printf '%s\n' "$MAC_PW_MARKER" > "$NEW_DIR/login_password"
+    else
+      printf '%s\n' "$pw" > "$NEW_DIR/login_password"
+    fi
     chmod 600 "$NEW_DIR/login_password" 2>/dev/null || true
   fi
   grant_monitor_acl "$NEW_DIR" "$NEW_USER"
@@ -1074,7 +1219,10 @@ EOF_DISP
   echo "  Tunnel:      127.0.0.1:$PORT -> 5900"
   echo "  Display:     ${W}x${H} ${hidpi_txt} ($PROFILE profile)"
   echo "  State:       $NEW_DIR"
-  if [ "$CREATED_PW" -eq 1 ]; then
+  if [ -s "$NEW_DIR/login_password" ] && [ "$(cat "$NEW_DIR/login_password" 2>/dev/null)" = "$MAC_PW_MARKER" ]; then
+    echo "  Login:       user '$NEW_USER', password: same as your Mac login password"
+    echo "               (not saved; GhostDesk does not store your Mac password)"
+  elif [ "$CREATED_PW" -eq 1 ]; then
     echo "  Login:       user '$NEW_USER', password: $pw"
     echo "               (saved in $NEW_DIR/login_password, mode 600)"
   elif [ -s "$NEW_DIR/login_password" ]; then
@@ -1085,6 +1233,7 @@ EOF_DISP
   echo ""
   echo "Next: ghostdesk -m $NEXT_ID boot"
   echo "      Sign in in the Screen Sharing window as '$NEW_USER', then run: ghostdesk -m $NEXT_ID hide"
+  _GD_ADMIN_PW=""
 }
 
 cmd_monitor_remove() {
@@ -1203,11 +1352,32 @@ cmd_monitor_rename() {
 }
 
 cmd_monitor_password() {
-  local target="${1:-}" reset=0
-  if [ "$target" = "--reset" ]; then reset=1; target="${2:-}"; fi
+  local target="" reset=0 random=0 want_mac=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --reset) reset=1; shift ;;
+      --random) random=1; reset=1; shift ;;
+      --mac-password) want_mac=1; reset=1; shift ;;
+      -h|--help)
+        echo "Usage: ghostdesk monitor password <ID> [--reset [--random]]"
+        echo "  With no flags, show the monitor login password."
+        echo "  --reset            Set it to your Mac login password (asks once, hidden input)."
+        echo "  --reset --random   Set a new random password instead."
+        return 0
+        ;;
+      -*) echo "Unknown option for 'monitor password': $1" >&2; exit 1 ;;
+      *)
+        if [ -z "$target" ]; then target="$1"; shift; else echo "Usage: ghostdesk monitor password <ID> [--reset [--random]]" >&2; exit 1; fi
+        ;;
+    esac
+  done
+  if [ "$random" -eq 1 ] && [ "$want_mac" -eq 1 ]; then
+    echo "Error: choose either --random or --mac-password, not both." >&2
+    exit 1
+  fi
   if [ -z "$target" ]; then
     local def="$(resolve_default_monitor)"
-    if monitor_exists "$def"; then target="$def"; else echo "Usage: ghostdesk monitor password <ID> [--reset]"; exit 1; fi
+    if monitor_exists "$def"; then target="$def"; else echo "Usage: ghostdesk monitor password <ID> [--reset [--random]]"; exit 1; fi
   fi
   local rid=""
   rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
@@ -1223,25 +1393,70 @@ cmd_monitor_password() {
       echo "Error: cannot reset the password for '$BG_USER' (macOS account or sysadminctl unavailable)." >&2
       exit 1
     fi
-    local pw="$(generate_password)"
-    if ! priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw"; then
+    local use_mac=0
+    if [ "$random" -eq 1 ]; then
+      use_mac=0
+    elif [ "$want_mac" -eq 1 ]; then
+      use_mac=1
+    elif [ -t 0 ]; then
+      use_mac=1
+    fi
+    local pw="" pw_is_mac=0
+    if [ "$use_mac" -eq 1 ]; then
+      if [ "$want_mac" -eq 1 ] && [ ! -t 0 ]; then
+        echo "Error: --mac-password needs a Terminal window (hidden prompt). Use --reset --random for a separate password." >&2
+        exit 1
+      fi
+      if [ "$want_mac" -eq 1 ]; then
+        echo "Set the login password for '$BG_USER' (Monitor $MONITOR_ID) to your Mac login password."
+        echo "(GhostDesk asks once and does not save it.)"
+      fi
+      if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
+        exit 1
+      fi
+      pw="$MAC_PASSWORD"
+      pw_is_mac=1
+      _GD_ADMIN_PW="$pw"
+    else
+      pw="$(generate_password)"
+    fi
+    local reset_ok=0
+    if [ "$pw_is_mac" -eq 1 ]; then
+      if priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw" >/dev/null 2>&1; then reset_ok=1; fi
+    else
+      if priv "$sysadmin_bin" -resetPasswordFor "$BG_USER" -newPassword "$pw"; then reset_ok=1; fi
+    fi
+    if [ "$reset_ok" -ne 1 ]; then
+      _GD_ADMIN_PW=""
       echo "Error: macOS password reset failed for '$BG_USER'." >&2
       exit 1
     fi
-    printf '%s\n' "$pw" > "$LOGIN_PW_FILE"
-    chmod 600 "$LOGIN_PW_FILE" 2>/dev/null || true
-    echo "Reset password for '$BG_USER' (Monitor $MONITOR_ID): $pw"
-    echo "Saved in $LOGIN_PW_FILE (mode 600)."
+    if [ "$pw_is_mac" -eq 1 ]; then
+      printf '%s\n' "$MAC_PW_MARKER" > "$LOGIN_PW_FILE"
+      chmod 600 "$LOGIN_PW_FILE" 2>/dev/null || true
+      _GD_ADMIN_PW=""
+      echo "Password for '$BG_USER' (Monitor $MONITOR_ID) is now the same as your Mac login password."
+      echo "Sign in in the Screen Sharing window as '$BG_USER' with your Mac login password."
+      echo "(GhostDesk did not save your Mac password.)"
+    else
+      printf '%s\n' "$pw" > "$LOGIN_PW_FILE"
+      chmod 600 "$LOGIN_PW_FILE" 2>/dev/null || true
+      echo "Reset password for '$BG_USER' (Monitor $MONITOR_ID): $pw"
+      echo "Saved in $LOGIN_PW_FILE (mode 600)."
+    fi
     return 0
   fi
   echo "Monitor:  $MONITOR_ID ($MONITOR_NAME)"
   echo "Login:    $BG_USER"
   echo "Viewer:   vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
-  if [ -s "$LOGIN_PW_FILE" ]; then
+  if [ ! -s "$LOGIN_PW_FILE" ]; then
+    echo "Password: (not stored; run 'ghostdesk monitor password $MONITOR_ID --reset' to set it to your Mac login password)"
+  elif [ "$(cat "$LOGIN_PW_FILE" 2>/dev/null)" = "$MAC_PW_MARKER" ]; then
+    echo "Password: same as your Mac login password"
+    echo "Stored:   not saved (GhostDesk does not store your Mac password)"
+  else
     echo "Password: $(cat "$LOGIN_PW_FILE")"
     echo "Stored:   $LOGIN_PW_FILE (mode 600)"
-  else
-    echo "Password: (not stored in $LOGIN_PW_FILE; use 'ghostdesk monitor password $MONITOR_ID --reset' to set a new one)"
   fi
 }
 
@@ -1282,7 +1497,8 @@ Usage:
   ghostdesk monitor create [options]          Create the next virtual monitor (ID auto-increments)
   ghostdesk monitor remove <ID> [--delete-user]  Stop and delete a virtual monitor
   ghostdesk monitor rename <ID> "<new name>"  Give a monitor a custom name
-  ghostdesk monitor password <ID> [--reset]   Show (or reset) the monitor's login password
+  ghostdesk monitor password <ID> [--reset [--random]]  Show the login password, or reset it
+                                              (--reset uses your Mac login password; --reset --random makes a new random one)
   ghostdesk monitor repair <ID>               Re-apply permissions, access groups and LaunchAgent
 
 Options for plan / create:
@@ -1290,6 +1506,9 @@ Options for plan / create:
   --hidpi                     Use HiDPI (4x compute surfaces, higher RAM cost)
   --profile <light|standard|heavy>  Workload tier (default: standard)
   --name "<label>"            Custom name for the monitor
+  --random-password           Make a separate random password for the monitor account (saved in login_password)
+                              Without this flag, create asks once for your Mac login password (hidden) and does not save it.
+                              With no terminal attached (scripts, web app), create makes a random password unless told otherwise.
 
 Monitor IDs auto-increment (1, 2, 3, ... N) with no software cap. The RAM gate refuses
 any create/boot that would exceed safe available RAM or when memory pressure >= WARN.
@@ -1373,11 +1592,12 @@ Monitors & Web App:
   monitor list                            Same as 'monitors'
   monitor plan [--resolution WxH|preset] [--hidpi] [--profile light|standard|heavy]
                                           Pre-flight RAM calculation (no changes; exit 1 if it does not fit)
-  monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"]
-                                          Create the next virtual monitor (ID auto-increments; RAM-gated)
+  monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"] [--random-password]
+                                          Create the next virtual monitor (ID auto-increments; RAM-gated).
+                                          In a Terminal it uses your Mac login password (asks once, hidden).
   monitor remove <ID> [--delete-user]     Stop jobs, remove tunnel/LaunchAgent/state; never touches Monitor 0
   monitor rename <ID> "<new name>"        Name or rename a monitor
-  monitor password <ID> [--reset]         Show (or reset) the monitor's login password
+  monitor password <ID> [--reset [--random]]  Show the login password, or reset it (Mac password by default)
   monitor repair <ID>                     Re-apply permissions, access groups and LaunchAgent
   use <ID|name>                           Set the default monitor for terminal commands
   boot-all [--hide] | shutdown-all        Boot or stop every virtual monitor
@@ -1497,7 +1717,11 @@ case "${1:-}" in
     ensure_tunnel_and_awake || exit 1
     open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open -g "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
     echo "Connected separate monitor $MONITOR_ID ('$MONITOR_NAME') for '$BG_USER'."
-    echo "First-time prompt: sign in as '$BG_USER' (password: ghostdesk monitor password $MONITOR_ID)."
+    if login_password_is_mac; then
+      echo "First-time prompt: sign in as '$BG_USER' with your Mac login password."
+    else
+      echo "First-time prompt: sign in as '$BG_USER' (password: ghostdesk monitor password $MONITOR_ID)."
+    fi
     wait_for_runner_or_diagnose 60 || exit 1
     if [ "$HIDE_BOOT" -eq 1 ]; then
       sleep 0.5

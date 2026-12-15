@@ -31,10 +31,10 @@ Monitor 0 is also the first row of `ghostdesk monitors`.
 | :--- | :--- |
 | `ghostdesk monitors [--json]` | Monitor 0 + all virtual monitors `1..N` + Total/Used/Available/Safe RAM bar. Aliases: `list`, `sessions`, `monitor list`. |
 | `ghostdesk monitor plan [--resolution WxH\|preset] [--hidpi] [--profile light\|standard\|heavy] [--monitor <ID>] [--json]` | Pre-flight RAM calculation. Creates nothing. Exit `0` if the next monitor (or the given existing monitor) fits, `1` otherwise. |
-| `ghostdesk monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"]` | RAM-gated creation of the next ID. Refuses with exit `1` if it does not fit or pressure ≥ 2. No `--force`. |
+| `ghostdesk monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"] [--random-password]` | RAM-gated creation of the next ID. Refuses with exit `1` if it does not fit or pressure ≥ 2. No `--force`. In a Terminal it uses your Mac login password (asks once, hidden); `--random-password` makes a separate random password. With no terminal it makes a random password. |
 | `ghostdesk monitor remove <ID> [--delete-user]` | Stops jobs, tunnel, LaunchAgent and Aqua session, deletes `monitors/m<ID>/`; never Monitor 0. `--delete-user` also deletes the macOS account. |
 | `ghostdesk monitor rename <ID> "<new name>"` | Name/rename a monitor (stored as `NAME` and `LABEL` in `monitor.env`). |
-| `ghostdesk monitor password <ID> [--reset]` | Show the generated login password (`login_password`, mode 600) or reset it. |
+| `ghostdesk monitor password <ID> [--reset [--random]]` | Show the login password, or reset it. `--reset` sets your Mac login password (asks once, hidden input, not saved); with no terminal attached it makes a random password instead. `--reset --random` sets a new random password saved in `login_password` (mode 600). `--mac-password` is an explicit form of `--reset` for a Terminal. |
 | `ghostdesk monitor repair <ID>` | Re-apply folder ACLs, access groups and the Aqua LaunchAgent. |
 | `ghostdesk use <ID\|name>` | Set the default monitor (writes `/Users/Shared/ghostdesk/default_monitor`). `use 0` exits `1`. |
 | `ghostdesk boot-all [--hide]` / `ghostdesk shutdown-all` | Apply to every virtual monitor; Monitor 0 is never touched. |
@@ -43,6 +43,13 @@ Monitor 0 is also the first row of `ghostdesk monitors`.
 Resolution presets: `1080p` = 1920×1080, `1440p` = 2560×1440, `4k` = 3840×2160, `ultrawide` = 3440×1440, or `WxH` (min 640×480, max 7680×4320).
 
 Profiles: `light`, `standard` (default), `heavy`.
+
+## Monitor login passwords
+
+- **Default: your Mac login password.** In a Terminal, `ghostdesk monitor create` asks once: `Mac login password for '<you>' (hidden):`. GhostDesk checks it with `sudo`, sets it for `ghostdesk<ID>`, and does not save it. `monitors/m<ID>/login_password` (mode 600) then holds only the marker `__MAC_LOGIN_PASSWORD__`. Sign in in Screen Sharing as `ghostdesk<ID>` with your Mac login password.
+- **Random password:** `ghostdesk monitor create --random-password` makes a 20-character password and saves it in `monitors/m<ID>/login_password` (mode 600). With no terminal attached (scripts, automation), `monitor create` makes a random password automatically. The web app form's *More options → Generate a separate password* also uses this path.
+- **Show or change it:** `ghostdesk monitor password <ID>` shows the saved password or says `same as your Mac login password`. `ghostdesk monitor password <ID> --reset` sets it to your Mac login password (asks once, hidden input). `ghostdesk monitor password <ID> --reset --random` makes a new random password. Existing monitors created before this change keep their random password until you run `--reset` once; `./install.sh` offers to run this for them during an update.
+- **Web app:** the Add monitor form asks for your Mac login password by default. The browser sends it only to the local GhostDesk server on `127.0.0.1`, which passes it to the CLI on stdin (`--mac-password-stdin`); it is not stored or logged. Tick *Generate a separate password* to use a random password instead (macOS then shows its standard admin prompt).
 
 ## RAM guard
 
@@ -165,7 +172,7 @@ ghostdesk ui --port 4781 --no-open
 open -a "GhostDesk Sessions"    # optional native WKWebView shell
 ```
 
-The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers).
+The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers). The dialog asks for your Mac login password (not saved) so the new monitor uses the same login; *More options → Generate a separate password* makes a random one instead.
 
 ## Exit codes
 

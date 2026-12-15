@@ -24,7 +24,7 @@ Each monitor gets:
 | Property | Value |
 | :--- | :--- |
 | ID | auto-increment `1, 2, 3, …` (no software cap) |
-| Account | `ghostdesk<ID>` (password in `monitors/m<ID>/login_password`, mode 600) |
+| Account | `ghostdesk<ID>` (uses your Mac login password by default, not stored; or a random password in `monitors/m<ID>/login_password`, mode 600) |
 | Name / Label | `--name` or `monitor rename`; default `Monitor <ID>` |
 | Tunnel port | first free port from `5900 + ID` upward |
 | LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` with argument `m<ID>`, `LimitLoadToSessionType = Aqua` |
@@ -49,7 +49,7 @@ ghostdesk monitors                   # list all, current default marked
 ## Isolation guarantees
 
 - Separate local macOS users and separate Aqua `WindowServer` sessions.
-- Primary home folder locked to `700`; each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `monitor.env`, `display.env` and `login_password` are never writable by the monitor user.
+- Primary home folder locked to `700`; each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `monitor.env`, `display.env` and `login_password` are never writable by the monitor user. `login_password` holds only a random password or the marker `__MAC_LOGIN_PASSWORD__`; the Mac login password is never stored.
 - Shared loopback ports: bind jobs to free ports (`4100–4999` or port `0`).
 - Separate clipboards (`clip-set`/`clip-get`) and env files (`worker.env`).
 - Separate browser profiles, Dock, Cmd+Tab switcher and windows per monitor.
