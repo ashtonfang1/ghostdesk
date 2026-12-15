@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="ghostdesk-token" content="__GHOSTDESK_TOKEN__">
-  <title>GhostDesk — Multi-Monitor Manager</title>
+  <title>GhostDesk</title>
   <link rel="icon" type="image/png" href="/assets/ghost.png">
   <link rel="stylesheet" href="/style.css">
 </head>
@@ -15,109 +15,79 @@
         <img class="brand-mark" src="/assets/ghost.png" alt="" draggable="false">
         <div class="brand-text">
           <span class="brand-name">GhostDesk</span>
-          <span class="brand-tag">Monitor 0 is your desktop. Add as many isolated monitors as RAM allows.</span>
+          <span class="brand-tag">Your desktop and virtual monitors</span>
         </div>
       </div>
       <div class="topbar-actions">
-        <button id="btn-add" class="btn btn-add" type="button" title="Create a new RAM-gated virtual monitor">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
-          <span>Add monitor</span>
-        </button>
-        <span id="refresh-state" class="live-pill waiting" title="Previews refresh only while this window is visible.">
+        <span id="refresh-state" class="live-pill waiting" title="This page only shows status. Nothing changes until you press a button.">
           <span class="live-dot" aria-hidden="true"></span>
           <span id="refresh-text">Connecting…</span>
         </span>
+        <button id="btn-add" class="btn btn-primary" type="button" title="Add a virtual monitor">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>Add monitor</span>
+        </button>
       </div>
     </header>
 
-    <section class="ram-panel" aria-label="Host memory">
+    <section class="ram-panel" aria-label="Memory">
       <div class="ram-head">
-        <div class="ram-title">
-          <span class="ram-eyebrow">Host RAM</span>
-          <span id="ram-total" class="ram-total">…</span>
-        </div>
-        <span id="pressure-pill" class="pressure-pill normal">Pressure: NORMAL</span>
+        <span class="ram-title">Memory</span>
+        <span id="ram-summary" class="ram-summary">Reading memory…</span>
+        <span id="pressure-pill" class="pressure-pill normal">Checking…</span>
       </div>
-      <div id="ram-track" class="ram-track" role="img" aria-label="System memory usage">
+      <div id="ram-track" class="ram-track" role="img" aria-label="Memory use">
         <div id="ram-used" class="ram-used"></div>
         <div id="ram-reserve" class="ram-reserve"></div>
       </div>
-      <div class="ram-legend">
-        <span><i class="lg-dot lg-used"></i><span id="ram-used-label">Used …</span></span>
-        <span><i class="lg-dot lg-reserve"></i><span id="ram-reserve-label">Safety reserve 2.00 GiB</span></span>
-        <span><i class="lg-dot lg-safe"></i><span id="ram-safe-label">Safe available …</span></span>
-      </div>
+      <p id="ram-detail" class="ram-detail"></p>
     </section>
 
     <main class="main">
-      <section class="rooms-wrap" aria-label="Monitors">
+      <section aria-label="Monitors">
         <div id="session-list" class="rooms"></div>
       </section>
 
-      <section class="dock" aria-label="Actions for the selected monitor">
+      <section class="dock" aria-label="Selected monitor">
         <div class="dock-who">
           <img id="dock-avatar" class="dock-avatar" src="/assets/ghost.png" alt="" draggable="false">
           <div class="dock-text">
-            <span id="dock-eyebrow" class="dock-eyebrow">Looking at</span>
             <span id="dock-name" class="dock-name">…</span>
+            <span id="dock-sub" class="dock-sub"></span>
           </div>
-          <span id="dock-status" class="status-pill off" hidden>Off</span>
         </div>
-        <div class="dock-actions">
-          <button id="btn-hide" class="btn" type="button" disabled title="Hide the live screen windows. Monitors keep running.">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.2A10.6 10.6 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.3 4.2"/><path d="M6.2 6.9A17 17 0 0 0 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>
-            <span id="btn-hide-label">Hide screens</span>
-          </button>
-          <button id="btn-use" class="btn" type="button" disabled title="Make this monitor the default for terminal commands.">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9L12 3Z"/></svg>
-            <span id="btn-use-label">Make default</span>
-          </button>
-          <button id="btn-stop" class="btn" type="button" disabled title="Stop this monitor and free its RAM.">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-            <span id="btn-stop-label">Stop</span>
-          </button>
-          <button id="btn-remove" class="btn btn-danger" type="button" disabled title="Stop and delete this virtual monitor. Monitor 0 is never touched.">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16"/><path d="M9 7V4.8h6V7"/><path d="M6.5 7l.9 12.2h9.2L17.5 7"/></svg>
-            <span id="btn-remove-label">Remove</span>
-          </button>
-          <button id="btn-view" class="btn btn-primary" type="button" disabled title="Open the live screen window for this monitor.">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="13" rx="2.6"/><path d="M8 21h8M12 17v4"/><path d="M10.4 8.1l4.2 2.9-4.2 2.9V8.1Z" fill="currentColor" stroke="none"/></svg>
-            <span id="btn-view-label">Open screen</span>
-          </button>
+        <div id="dock-actions" class="dock-actions" hidden>
+          <button id="btn-hide" class="btn" type="button" disabled title="Hide the Screen Sharing windows. The monitor keeps running.">Hide screen</button>
+          <button id="btn-stop" class="btn" type="button" disabled title="Stop this monitor and free its memory.">Stop</button>
+          <button id="btn-view" class="btn btn-primary" type="button" disabled>Open screen</button>
         </div>
+        <p id="dock-host-note" class="dock-host-note" hidden>This is your own desktop. GhostDesk only reads its status and never changes it.</p>
       </section>
-
-      <p class="hint">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2.6"/><path d="M8 11V7.5a4 4 0 0 1 8 0V11"/></svg>
-        <span id="hint-text">Clicking a monitor only looks at it. Nothing changes until you press a button.</span>
-      </p>
 
       <details class="more">
         <summary>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.2"/><path d="M12 11v5.5"/><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"/></svg>
           <span>More info</span>
           <span class="more-chevron" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span>
         </summary>
         <div class="more-body">
-          <div class="more-meta">
-            <span id="preview-updated">No preview yet</span>
-            <span class="dot-sep" aria-hidden="true">·</span>
-            <span id="preview-size">–</span>
+          <div id="rename-panel" class="rename-panel" hidden>
+            <label class="field-label" for="rename-input">Monitor name</label>
+            <div class="rename-row">
+              <input id="rename-input" class="text-input" type="text" maxlength="48" autocomplete="off" placeholder="e.g. Build box">
+              <button id="btn-rename" class="btn btn-small" type="button">Save name</button>
+            </div>
           </div>
-          <div class="detail-grid" id="detail-grid"></div>
-          <div class="jobs-panel">
+          <div id="detail-grid" class="detail-grid"></div>
+          <div id="jobs-panel" class="jobs-panel" hidden>
             <div class="panel-head">
               <h2>Jobs</h2>
               <span id="jobs-count" class="count-pill">0</span>
             </div>
             <div id="jobs-list" class="jobs-list"></div>
           </div>
-          <div id="rename-panel" class="rename-panel" hidden>
-            <label class="rename-label" for="rename-input">Monitor name</label>
-            <div class="rename-row">
-              <input id="rename-input" class="text-input" type="text" maxlength="48" autocomplete="off" placeholder="e.g. Build box">
-              <button id="btn-rename" class="btn btn-small" type="button">Save name</button>
-            </div>
+          <div id="manage-panel" class="manage-panel" hidden>
+            <button id="btn-use" class="btn btn-small" type="button">Make default</button>
+            <button id="btn-remove" class="btn btn-small btn-danger" type="button">Remove monitor</button>
           </div>
         </div>
       </details>
@@ -128,54 +98,62 @@
     <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
       <div class="modal-head">
         <div>
-          <span class="modal-eyebrow">New virtual monitor</span>
           <h2 id="modal-title">Add a monitor</h2>
+          <p class="modal-sub">GhostDesk checks your free memory before it creates anything.</p>
         </div>
         <button id="modal-close" class="icon-btn" type="button" aria-label="Close">×</button>
       </div>
       <div class="modal-body">
         <label class="field">
-          <span>Name (optional)</span>
+          <span>Name <em>optional</em></span>
           <input id="add-name" class="text-input" type="text" maxlength="48" placeholder="e.g. Build box" autocomplete="off">
         </label>
         <div class="field-row">
           <label class="field">
-            <span>Resolution</span>
+            <span>Screen size</span>
             <select id="add-resolution" class="text-input">
-              <option value="1080p">1080p · 1920×1080</option>
-              <option value="1440p">1440p · 2560×1440</option>
-              <option value="4k">4k · 3840×2160</option>
-              <option value="ultrawide">Ultrawide · 3440×1440</option>
-              <option value="custom">Custom…</option>
+              <option value="1080p">1920 × 1080 (Full HD)</option>
+              <option value="1440p">2560 × 1440</option>
+              <option value="4k">3840 × 2160 (4K)</option>
+              <option value="ultrawide">3440 × 1440 (Ultrawide)</option>
+              <option value="custom">Custom size…</option>
             </select>
           </label>
-          <label class="field" id="custom-res-field" hidden>
-            <span>Custom size</span>
-            <input id="add-custom-res" class="text-input" type="text" maxlength="12" placeholder="e.g. 1600x900" autocomplete="off">
-          </label>
           <label class="field">
-            <span>Workload profile</span>
+            <span>Use it for</span>
             <select id="add-profile" class="text-input">
-              <option value="light">Light · idle desktop / CLI bridge (+0.65 GiB)</option>
-              <option value="standard" selected>Standard · browser &amp; automation (+1.45 GiB)</option>
-              <option value="heavy">Heavy · 3D client / 4K capture (+2.75 GiB)</option>
+              <option value="light">Light work · +0.65 GB</option>
+              <option value="standard" selected>Browser and apps · +1.45 GB</option>
+              <option value="heavy">3D, video or games · +2.75 GB</option>
             </select>
           </label>
         </div>
-        <label class="check-field">
-          <input id="add-hidpi" type="checkbox">
-          <span>HiDPI (sharper text, 4× framebuffer surfaces — uses more RAM)</span>
+        <label class="field" id="custom-res-field" hidden>
+          <span>Custom size</span>
+          <input id="add-custom-res" class="text-input" type="text" maxlength="12" placeholder="e.g. 1600x900" autocomplete="off">
         </label>
-        <div class="plan-box">
-          <div class="plan-head">
-            <span>RAM check</span>
-            <span id="plan-state" class="plan-state waiting">Checking…</span>
+        <details class="advanced">
+          <summary>More options</summary>
+          <label class="check-field">
+            <input id="add-hidpi" type="checkbox">
+            <span>Sharper text (HiDPI). This uses more memory.</span>
+          </label>
+        </details>
+        <div id="plan-box" class="plan-box waiting" role="status">
+          <div class="plan-line">
+            <span class="plan-dot" aria-hidden="true"></span>
+            <div class="plan-copy">
+              <strong id="plan-title">Checking memory…</strong>
+              <span id="plan-text">This takes a moment.</span>
+            </div>
           </div>
-          <pre id="plan-output" class="plan-output">Run a check to see whether this monitor fits in safe RAM.</pre>
+          <details id="plan-details" class="plan-details" hidden>
+            <summary>Details</summary>
+            <pre id="plan-output" class="plan-output"></pre>
+          </details>
         </div>
         <div id="create-result" class="create-result" hidden></div>
         <div class="modal-actions">
-          <button id="btn-plan" class="btn" type="button">Check RAM</button>
           <button id="btn-create" class="btn btn-primary" type="button" disabled>Create monitor</button>
         </div>
       </div>

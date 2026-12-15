@@ -55,32 +55,57 @@ python3 /Users/Shared/ghostdesk/bin/ram_guard.py plan --resolution 4k --hidpi --
 
 Standard library only. Telemetry: `sysctl -n hw.memsize`, `hw.pagesize`, `vm_stat`, `kern.memorystatus_vm_pressure_level`, `vm.swapusage`, `ps -axo uid=,rss=`, `stat -f "%Su" /dev/console`, `vdisplay --info` (fallback `system_profiler SPDisplaysDataType`). On non-macOS development hosts it falls back to `/proc/meminfo` and fake commands in `PATH` can simulate any Mac.
 
-Sample output when the monitor fits (8.00 GiB Mac, light load):
+Sample output when the monitor fits (16.00 GiB Mac, no virtual monitors yet):
 
 ```text
-== GhostDesk RAM Plan ==
-Host Total Specs:            8.00 GiB Unified RAM (Pressure: NORMAL)
-Monitor 0 (Original Session): 1.00 GiB used by ashtonfang1 (1 display: 1512x982 (main))
-Active Virtual Monitors:      0 running (0.00 GiB live)
-Host Safety Reserve:          2.00 GiB
-Safe Available RAM:           4.98 GiB
-Pending Baseline Shortfall:   0.00 GiB (no pending baseline)
-RAM Needed for Monitor 2 (3840x2160, heavy): 4.51 GiB
-  Breakdown: session 1.15 GiB + framebuffer 0.49 GiB HiDPI (4 surfaces) + RFB 0.12 GiB + profile heavy 2.75 GiB
-Max Additional Monitors Fit Right Now: 1
-RESULT: OK — Monitor 2 fits within safe RAM.
+== GhostDesk RAM check ==
+
+Monitor 1: 1920x1080, standard profile
+  Needs:           2.75 GiB
+  Free RAM:        13.50 GiB of 16.00 GiB
+  Kept for macOS:  2.00 GiB
+  Safe to use:     11.50 GiB
+  Memory pressure: NORMAL
+
+OK: Monitor 1 fits. GhostDesk can create or start it now.
+  Breakdown: session 1.15 GiB + framebuffer 0.03 GiB + RFB 0.12 GiB + standard profile 1.45 GiB
 ```
 
-When the monitor does not fit, or kernel memory pressure is `WARN`/`CRITICAL`, the block ends with a refusal and exit code `1`:
+When the monitor does not fit, the check exits `1` and lists smaller options that do:
 
 ```text
-Max Additional Monitors Fit Right Now: 0
-REFUSED: Monitor 3 needs 4.51 GiB, but only 3.69 GiB is safely available right now.
-  Reason: Needs 4.51 GiB but only 3.69 GiB is safely available (7.58 GiB available minus 2.00 GiB host safety reserve minus 1.89 GiB pending baseline).
-  How to fix: stop an existing monitor ('ghostdesk -m <ID> shutdown'), pick a lower --resolution, or use --profile light|standard.
+== GhostDesk RAM check ==
+
+Monitor 3: 3840x2160, heavy profile (HiDPI)
+  Needs:           4.51 GiB
+  Free RAM:        5.50 GiB of 8.00 GiB
+  Kept for macOS:  2.00 GiB
+  Safe to use:     3.50 GiB
+  Memory pressure: NORMAL
+
+REFUSED: Not enough safe RAM.
+Monitor 3 needs 4.51 GiB, but only 3.50 GiB is safe to use right now.
+
+What to do:
+  - Pick a smaller screen or a lighter profile. Options that fit now:
+      1080p light (1.95 GiB), 1440p light (1.97 GiB), 4k light (2.04 GiB)
+  - Turn off HiDPI to cut memory use.
 ```
 
-On an 8 GiB Mac under heavy load, or for a 4K HiDPI heavy monitor on a loaded machine, `monitor plan` and `monitor create` exit `1` in the same way.
+When kernel memory pressure is `WARN`/`CRITICAL`, the check also exits `1`, even if free RAM looks sufficient, and gives advice for that cause (lowering the resolution does not change memory pressure):
+
+```text
+REFUSED: Memory pressure is WARN.
+Your Mac has enough free RAM for this monitor, but macOS reports memory pressure WARN.
+GhostDesk starts new monitors only when pressure is NORMAL.
+
+What to do:
+  - Close apps you are not using, then try again.
+  - Wait a minute or two, then try again.
+  - If pressure stays WARN, restart your Mac.
+```
+
+Running monitors and pending reserve are printed only when they are not zero. `--json` output is unchanged (`fits`, `reasons`, `pressure_block`, `needed_gib`, `safe_allocatable_gib`, `max_additional`, `host`, `monitors`, `budget`, ...).
 
 ## Per-monitor commands
 
@@ -140,7 +165,7 @@ ghostdesk ui --port 4781 --no-open
 open -a "GhostDesk Sessions"    # optional native WKWebView shell
 ```
 
-The web app shows Monitor 0 (protected) and every virtual monitor with live previews, live/reserved RAM, RAM bar, Start/Open, Hide screens, Make default, Stop, Remove, Rename (*More info*), and a RAM-gated Add monitor dialog (live plan + create output).
+The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers).
 
 ## Exit codes
 

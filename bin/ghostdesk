@@ -978,7 +978,8 @@ cmd_monitor_create() {
   "$PYTHON_BIN" "$RAM_GUARD" "${plan_args[@]}"
   if [ $? -ne 0 ]; then
     echo ""
-    echo "Monitor $NEXT_ID ('$NAME_VAL') was NOT created: the RAM gate refused it. No files or accounts were changed."
+    echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
+    echo ""
     exit 1
   fi
 
@@ -1487,7 +1488,8 @@ case "${1:-}" in
       require_python
       "$PYTHON_BIN" "$RAM_GUARD" plan --global-dir "$GLOBAL_DIR" --monitor "$MONITOR_ID"
       if [ $? -ne 0 ]; then
-        echo "Monitor $MONITOR_ID ('$MONITOR_NAME') was NOT booted: the RAM gate refused it."
+        echo ""
+        echo "Monitor $MONITOR_ID ('$MONITOR_NAME') was not started. Nothing was changed."
         exit 1
       fi
     fi

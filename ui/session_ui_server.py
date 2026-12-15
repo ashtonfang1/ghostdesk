@@ -7,9 +7,10 @@ preview screenshots, live RAM readings, names, and a RAM-gated "Add monitor"
 flow.
 
 Browsing is read-only. Explicit buttons run these CLI actions:
-  - Start / Open screen / Hide screens / Make default / Stop / Rename / Remove
-  - Check RAM / Create monitor (strictly gated by ``ghostdesk monitor plan/create``;
-    there is no force option)
+  - Start / Open screen / Hide screen / Stop; Make default, Rename and Remove in More info
+  - Create monitor (strictly gated by ``ghostdesk monitor plan/create``; there is no
+    force option); the RAM check runs automatically and returns plain-language
+    summaries from ``describe_plan_short`` plus structured plan JSON
 
 The server binds 127.0.0.1 and requires a per-run token for the dashboard,
 API reads, previews and actions. The token is written to a 0600 file in the
@@ -170,6 +171,72 @@ def parse_json_output(text: str) -> dict:
         except json.JSONDecodeError:
             return {}
     return {}
+
+
+def format_gib(value) -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = 0.0
+    return f"{number:.2f} GiB"
+
+
+def describe_plan_short(plan: dict) -> str:
+    """Plain-language one-liner for a RAM plan (toasts and error boxes)."""
+    needed = to_float(plan.get("needed_gib"))
+    safe = to_float(plan.get("safe_allocatable_gib"))
+    host = plan.get("host") or {}
+    pressure = str(host.get("pressure") or "NORMAL")
+    pressure_block = bool(plan.get("pressure_block"))
+    if plan.get("fits"):
+        return f"Fits: needs {format_gib(needed)}, and {format_gib(safe)} is safe to use."
+    if pressure_block and needed > safe + 1e-9:
+        return (
+            f"Not enough safe RAM ({format_gib(needed)} needed, {format_gib(safe)} safe to use), "
+            f"and memory pressure is {pressure}. Close some apps and try again."
+        )
+    if pressure_block:
+        return f"Memory pressure is {pressure}. Close some apps or wait a minute, then try again."
+    return (
+        f"Not enough safe RAM: {format_gib(needed)} needed, but only {format_gib(safe)} "
+        "is safe to use. Try a smaller screen or a lighter profile."
+    )
+
+
+def plan_details_text(plan: dict) -> str:
+    host = plan.get("host") or {}
+    budget = plan.get("budget") or {}
+    swap = host.get("swap") or {}
+    lines = [
+        f"GhostDesk RAM check for Monitor {plan.get('monitor_id', '?')}",
+        f"Screen: {plan.get('resolution', '?')}  Profile: {plan.get('profile', '?')}"
+        + ("  HiDPI" if plan.get("hidpi") else ""),
+        f"Needs: {format_gib(plan.get('needed_gib'))}"
+        f" (session {to_float(budget.get('base_gib')):.2f} + framebuffer "
+        f"{to_float(budget.get('framebuffer_gib')):.2f} + RFB "
+        f"{to_float(budget.get('rfb_gib')):.2f} + profile "
+        f"{to_float(budget.get('profile_gib')):.2f})",
+        f"Host RAM: {to_float(host.get('total_gib')):.2f} GiB total, "
+        f"{to_float(host.get('used_gib')):.2f} GiB used, "
+        f"{to_float(host.get('available_gib')):.2f} GiB free",
+        f"Memory pressure: {host.get('pressure', '?')} "
+        f"(level {host.get('pressure_level', '?')})  Swap used: "
+        f"{to_float(swap.get('used_gib')):.2f} GiB",
+        f"Kept for macOS: {to_float(plan.get('reserve_gib')):.2f} GiB  "
+        f"Pending reserve: {to_float(plan.get('pending_gib')):.2f} GiB  "
+        f"Safe to use: {format_gib(plan.get('safe_allocatable_gib'))}",
+        f"Active virtual monitors: {int(plan.get('active_count') or 0)}",
+    ]
+    return "\n".join(lines)
+
+
+def summarize_cli_error(text: str) -> str:
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    for line in lines:
+        low = line.lower()
+        if low.startswith(("refused:", "error:", "invalid ")):
+            return re.sub(r"^(refused|error):\s*", "", line, flags=re.I).strip()
+    return lines[0] if lines else "GhostDesk could not finish that action."
 
 
 class MonitorService:
@@ -580,7 +647,7 @@ class MonitorService:
         elif action == "rename":
             name = clean_name(payload.get("name"))
             if not name:
-                return 400, {"ok": False, "error": "Name cannot be empty (max 60 characters)."}
+                return 400, {"ok": False, "error": "Name cannot be empty (max 48 characters)."}
             proc = self._run_cli(["monitor", "rename", str(mid), name], timeout=10.0)
         elif action == "remove":
             proc = self._run_cli(["monitor", "remove", str(mid)], timeout=45.0)
@@ -591,8 +658,14 @@ class MonitorService:
         output = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:
-            message = err or output or f"GhostDesk CLI exited with {proc.returncode}"
-            return 500, {"ok": False, "error": message[-900:]}
+            message = "\n".join(part for part in (err, output) if part) or f"GhostDesk CLI exited with {proc.returncode}"
+            friendly = summarize_cli_error(message)
+            if action == "boot" and "refused:" in message.lower():
+                plan_proc = self._run_cli(["monitor", "plan", "--monitor", str(mid), "--json"], timeout=15.0)
+                plan_data = parse_json_output(plan_proc.stdout) if plan_proc is not None else {}
+                if "fits" in plan_data and not plan_data.get("fits"):
+                    friendly = describe_plan_short(plan_data)
+            return 500, {"ok": False, "error": message[-900:], "friendly": friendly}
         self._invalidate(mid)
         if action == "remove":
             with self._lock:
@@ -614,13 +687,21 @@ class MonitorService:
             args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
             if hidpi:
                 args.append("--hidpi")
-            proc = self._run_cli(args, timeout=15.0)
+            proc = self._run_cli(args + ["--json"], timeout=15.0)
             if proc is None:
                 return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode not in (0, 1):
                 return 500, {"ok": False, "error": out[-1500:] or f"ghostdesk monitor plan exited with {proc.returncode}"}
-            return 200, {"ok": True, "fits": proc.returncode == 0, "output": out[-4000:]}
+            plan = parse_json_output(proc.stdout)
+            if "fits" not in plan:
+                return 500, {"ok": False, "error": out[-1500:] or "ghostdesk monitor plan gave no result"}
+            return 200, {
+                "ok": True,
+                "fits": bool(plan.get("fits")),
+                "plan": plan,
+                "details": plan_details_text(plan),
+            }
         if kind == "create":
             raw_res = payload.get("resolution", "1080p")
             resolution = clean_resolution(raw_res)
@@ -642,7 +723,16 @@ class MonitorService:
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 message = out or f"ghostdesk monitor create exited with {proc.returncode}"
-                return 500, {"ok": False, "error": message[-1500:]}
+                friendly = summarize_cli_error(message)
+                if "refused:" in message.lower():
+                    plan_args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
+                    if hidpi:
+                        plan_args.append("--hidpi")
+                    plan_proc = self._run_cli(plan_args + ["--json"], timeout=15.0)
+                    plan_data = parse_json_output(plan_proc.stdout) if plan_proc is not None else {}
+                    if "fits" in plan_data and not plan_data.get("fits"):
+                        friendly = describe_plan_short(plan_data)
+                return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
             with self._lock:
                 self._last_refresh = 0.0
             return 200, {"ok": True, "output": out[-3000:]}

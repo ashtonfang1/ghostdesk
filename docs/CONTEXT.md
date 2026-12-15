@@ -71,7 +71,7 @@ Safety calculation:
 - **Safe Allocatable:** `max(0, Available − 2.00 − Pending baseline)`.
 - **Max additional monitors fit now:** `floor(Safe Allocatable / Needed)`.
 
-The plan/create/boot summary block prints `Host Total Specs`, `Monitor 0 (Original Session)`, `Active Virtual Monitors`, `Host Safety Reserve`, `Safe Available RAM`, `RAM Needed for Monitor <ID>`, `Max Additional Monitors Fit Right Now`, and on refusal an explicit explanation of the shortfall or pressure block.
+The plan/create/boot summary block prints the monitor's config, `Needs`, `Free RAM`, `Kept for macOS`, `Safe to use`, `Memory pressure` (plus `Running monitors` and `Pending reserve` when they are not zero), then either `OK` or a plain-language `REFUSED` reason with `What to do` steps that match the cause (memory pressure vs. RAM shortage, including smaller options that fit now). The JSON output still exposes `max_additional` and all raw numbers.
 
 **Hard refusal, no bypass:** create or offline boot exits `1` when `Needed > Safe Allocatable + tolerance` or `pressure_level >= 2`. There is no `--force` flag. `monitor plan` also exits `1` on refusal so scripts can branch on it.
 
@@ -97,7 +97,7 @@ Offline `ghostdesk -m <ID> boot`:
 - `POST /api/monitors/<id>/action` supports `view`, `hide`, `use`, `boot`, `shutdown`, `rename`, `remove`; Monitor 0 returns **HTTP 403**.
 - `POST /api/monitors` supports `action: plan|create` (resolution, hidpi, profile, name), calling `ghostdesk monitor plan/create`. On macOS creation runs elevated via `osascript … with administrator privileges` (non-interactive), since `sysadminctl`/`launchctl` need admin rights. The UI disables **Create** when the plan refuses.
 - `GHOSTDESK_BIN` overrides the CLI path for tests/mock demos.
-- Front end (`index.html`, `app.js`, `style.css`): dark room-card dashboard with host card (Monitor 0, protected), virtual monitor cards with previews and RAM, Add monitor card, bottom action dock for the selected monitor (Start/Open, Hide, Make default, Stop, Remove), *More info* drawer with rename + jobs + details, Add monitor modal with live plan output, keyboard shortcuts `0-9`/arrows, responsive to mobile widths.
+- Front end (`index.html`, `app.js`, `style.css`): clean dark dashboard with a read-only *Your desktop* card (Monitor 0), virtual monitor cards with previews and name/status, a compact Memory panel (used/free/safe + plain pressure label), a selected-monitor dock (Start/Open screen, Hide screen, Stop), a collapsed *More info* drawer (rename, account/screen/memory/folder details, jobs when present, Make default, Remove monitor), and a friendly Add monitor modal that checks RAM automatically and shows a plain fits/refused message with optional details. Keyboard shortcuts `0-9`/arrows; responsive to mobile widths.
 
 ## 8. Installer changes
 

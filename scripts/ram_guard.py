@@ -724,37 +724,40 @@ def print_monitors_human(data: dict) -> None:
     monitors = data["monitors"]
     swap = host.get("swap", {})
     print("== GhostDesk Monitors ==")
+    print("")
     print(
-        f"Host Total Specs:            {host['total_gib']:.2f} GiB Unified RAM "
-        f"(Pressure: {host['pressure']}) | Used: {host['used_gib']:.2f} GiB | "
-        f"Available: {host['available_gib']:.2f} GiB | "
-        f"Swap: {swap.get('used_gib', 0.0):.2f}/{swap.get('total_gib', 0.0):.2f} GiB"
+        f"Your Mac: {host['total_gib']:.2f} GiB RAM · {host['used_gib']:.2f} GiB used · "
+        f"{host['available_gib']:.2f} GiB free · pressure {host['pressure']} · "
+        f"swap {swap.get('used_gib', 0.0):.2f} of {swap.get('total_gib', 0.0):.2f} GiB"
     )
+    print("")
     print(
-        f"  [0] {m0['label']}  {m0['status']}  user={m0['user']}  "
-        f"live={m0['live_gib']:.2f} GiB  {m0['display_summary']}"
+        f"  0  Your desktop (read-only) · {m0['user']} · "
+        f"{m0['live_gib']:.2f} GiB in use · {m0['display_summary']}"
     )
     for m in monitors:
-        state = "ONLINE " if m["online"] else "OFFLINE"
+        state = "running" if m["online"] else "off"
         res = f"{m['width']}x{m['height']}" + (" HiDPI" if m["hidpi"] else "")
-        default = "  <- default" if m["default"] else ""
+        if m["online"]:
+            mem = f"{m['live_gib']:.2f} of {m['reserved_gib']:.2f} GiB used"
+        else:
+            mem = f"{m['reserved_gib']:.2f} GiB when on"
+        default = " · default" if m["default"] else ""
         print(
-            f"  [{m['id']}] {m['name']}  {state}  user={m['user']}  port={m['tunnel_port']}  "
-            f"{res}  {m['profile']}  live={m['live_gib']:.2f} GiB  "
-            f"reserved={m['reserved_gib']:.2f} GiB{default}"
+            f"  {m['id']}  {m['name']} · {state} · {mem} · {res} {m['profile']} · "
+            f"user {m['user']} · port {m['tunnel_port']}{default}"
         )
     if not monitors:
-        print("  (No virtual monitors yet. Create one: ghostdesk monitor create --name \"Build box\")")
-    print(
-        f"Active Virtual Monitors:     {data['active_count']} running "
-        f"({data['active_live_gib']:.2f} GiB live, {data['active_reserved_gib']:.2f} GiB reserved)"
+        print('  No virtual monitors yet. Add one: ghostdesk monitor create --name "Build box"')
+    print("")
+    summary = (
+        f"Memory for new monitors: {data['safe_allocatable_gib']:.2f} GiB safe · "
+        f"{RESERVE_GIB:.2f} GiB kept for macOS"
     )
-    print(
-        f"Host Safety Reserve:         {RESERVE_GIB:.2f} GiB | "
-        f"Pending baseline: {data['pending_gib']:.2f} GiB"
-    )
-    print(f"Safe Available RAM:          {data['safe_allocatable_gib']:.2f} GiB")
-    print(f"System RAM:                  {ram_bar(host['used_gib'], host['total_gib'])}")
+    if data["pending_gib"] > 0.005:
+        summary += f" · {data['pending_gib']:.2f} GiB pending"
+    print(summary)
+    print(f"System RAM:              {ram_bar(host['used_gib'], host['total_gib'])}")
     print("Monitor 0 is your original desktop: read-only and protected.")
 
 
@@ -778,62 +781,112 @@ def print_monitor_human(m: dict) -> None:
     print(f"State folder:  {m['dir']}")
 
 
+PLAN_PRESET_OPTIONS = (
+    ("1080p", "light"),
+    ("1440p", "light"),
+    ("4k", "light"),
+    ("1080p", "standard"),
+    ("1440p", "standard"),
+    ("4k", "standard"),
+    ("1080p", "heavy"),
+    ("4k", "heavy"),
+)
+
+
+def fitting_options(safe_gib: float, limit: int = 3) -> list[str]:
+    """Return up to `limit` preset resolution/profile pairs that fit in safe RAM."""
+    options: list[str] = []
+    for res_name, profile in PLAN_PRESET_OPTIONS:
+        w, h = PRESETS[res_name]
+        needed = compute_budget(w, h, False, profile)["total_gib"]
+        if needed <= safe_gib + 1e-9 and len(options) < limit:
+            options.append(f"{res_name} {profile} ({needed:.2f} GiB)")
+    return options
+
+
 def print_plan_human(plan: dict) -> None:
     host = plan["host"]
-    m0 = plan["monitor0"]
     b = plan["budget"]
-    print("== GhostDesk RAM Plan ==")
+    needed = plan["needed_gib"]
+    safe = plan["safe_allocatable_gib"]
+    pressure = host["pressure"]
+
+    def row(label: str, value: str) -> None:
+        print(f"  {label + ':':<17}{value}")
+
+    print("== GhostDesk RAM check ==")
+    print("")
     print(
-        f"Host Total Specs:            {host['total_gib']:.2f} GiB Unified RAM "
-        f"(Pressure: {host['pressure']})"
+        f"Monitor {plan['monitor_id']}: {plan['resolution']}, "
+        f"{plan['profile']} profile" + (" (HiDPI)" if plan["hidpi"] else "")
     )
-    print(
-        f"Monitor 0 (Original Session): {m0['live_gib']:.2f} GiB used by {m0['user']} "
-        f"({m0['display_summary']})"
-    )
-    print(
-        f"Active Virtual Monitors:      {plan['active_count']} running "
-        f"({plan['active_live_gib']:.2f} GiB live)"
-    )
-    print(f"Host Safety Reserve:          {RESERVE_GIB:.2f} GiB")
-    print(f"Safe Available RAM:           {plan['safe_allocatable_gib']:.2f} GiB")
-    print(
-        f"Pending Baseline Shortfall:   {plan['pending_gib']:.2f} GiB "
-        f"(already-booted monitors not yet at baseline)"
-    )
-    scale = " HiDPI" if plan["hidpi"] else ""
-    print(
-        f"RAM Needed for Monitor {plan['monitor_id']} "
-        f"({plan['resolution']}, {plan['profile']}): {plan['needed_gib']:.2f} GiB"
-    )
-    print(
-        f"  Breakdown: session {b['base_gib']:.2f} GiB + framebuffer "
-        f"{b['framebuffer_gib']:.2f} GiB{scale} ({b['surfaces']} surfaces) + RFB "
-        f"{b['rfb_gib']:.2f} GiB + profile {plan['profile']} {b['profile_gib']:.2f} GiB"
-    )
-    print(f"Max Additional Monitors Fit Right Now: {plan['max_additional']}")
+    row("Needs", f"{needed:.2f} GiB")
+    row("Free RAM", f"{host['available_gib']:.2f} GiB of {host['total_gib']:.2f} GiB")
+    row("Kept for macOS", f"{RESERVE_GIB:.2f} GiB")
+    row("Safe to use", f"{safe:.2f} GiB")
+    row("Memory pressure", pressure)
+    if plan["active_count"]:
+        row(
+            "Running monitors",
+            f"{plan['active_count']} ({plan['active_live_gib']:.2f} GiB live, "
+            f"{plan['active_reserved_gib']:.2f} GiB held)",
+        )
+    if plan["pending_gib"] > 0.005:
+        row("Pending reserve", f"{plan['pending_gib']:.2f} GiB")
+    print("")
+
     if plan["fits"]:
-        print(f"RESULT: OK — Monitor {plan['monitor_id']} fits within safe RAM.")
+        print(f"OK: Monitor {plan['monitor_id']} fits. GhostDesk can create or start it now.")
+        print(
+            f"  Breakdown: session {b['base_gib']:.2f} GiB + framebuffer "
+            f"{b['framebuffer_gib']:.2f} GiB{' HiDPI' if plan['hidpi'] else ''} + RFB "
+            f"{b['rfb_gib']:.2f} GiB + {plan['profile']} profile {b['profile_gib']:.2f} GiB"
+        )
         return
-    if plan["pressure_block"]:
+
+    pressure_block = plan["pressure_block"]
+    ram_short = needed > safe + 1e-9
+    if pressure_block and ram_short:
+        print(f"REFUSED: Not enough safe RAM, and memory pressure is {pressure}.")
         print(
-            f"REFUSED: Memory pressure is {host['pressure']} "
-            f"(kern.memorystatus_vm_pressure_level={host['pressure_level']}); "
-            "GhostDesk will not create or boot another monitor until pressure returns to NORMAL."
+            f"Monitor {plan['monitor_id']} needs {needed:.2f} GiB, but only {safe:.2f} GiB "
+            "is safe to use right now."
         )
+        print(
+            f"Memory pressure is {pressure}. GhostDesk starts new monitors only when "
+            "pressure is NORMAL."
+        )
+    elif pressure_block:
+        print(f"REFUSED: Memory pressure is {pressure}.")
+        print(
+            "Your Mac has enough free RAM for this monitor, but macOS reports memory "
+            f"pressure {pressure}."
+        )
+        print("GhostDesk starts new monitors only when pressure is NORMAL.")
     else:
+        print("REFUSED: Not enough safe RAM.")
         print(
-            f"REFUSED: Monitor {plan['monitor_id']} needs {plan['needed_gib']:.2f} GiB, "
-            f"but only {plan['safe_allocatable_gib']:.2f} GiB is safely available right now."
+            f"Monitor {plan['monitor_id']} needs {needed:.2f} GiB, but only {safe:.2f} GiB "
+            "is safe to use right now."
         )
-    for reason in plan["reasons"]:
-        if plan["pressure_block"] and "kern.memorystatus_vm_pressure_level" in reason:
-            continue
-        print(f"  Reason: {reason}")
-    print(
-        "  How to fix: stop an existing monitor ('ghostdesk -m <ID> shutdown'), "
-        "pick a lower --resolution, or use --profile light|standard."
-    )
+
+    print("")
+    print("What to do:")
+    if pressure_block:
+        print("  - Close apps you are not using, then try again.")
+        print("  - Wait a minute or two, then try again.")
+        print(f"  - If pressure stays {pressure}, restart your Mac.")
+    if ram_short:
+        options = fitting_options(safe)
+        if options:
+            print("  - Pick a smaller screen or a lighter profile. Options that fit now:")
+            print("      " + ", ".join(options))
+        else:
+            print("  - Pick a smaller screen or a lighter profile.")
+        if plan["hidpi"]:
+            print("  - Turn off HiDPI to cut memory use.")
+        if plan["active_count"]:
+            print("  - Stop a running monitor to free RAM: ghostdesk -m <ID> shutdown")
 
 
 # --------------------------------------------------------------------------

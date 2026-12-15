@@ -117,17 +117,25 @@ Safety math:
 Summary block printed by `monitor plan` / `monitor create` / offline `boot`:
 
 ```text
-Host Total Specs:            16.00 GiB Unified RAM (Pressure: NORMAL)
-Monitor 0 (Original Session): 3.84 GiB used by ashtonfang1 (2 displays: 3456x2234 (main), 1920x1080)
-Active Virtual Monitors:      1 running (0.86 GiB live)
-Host Safety Reserve:          2.00 GiB
-Safe Available RAM:           3.69 GiB
-Pending Baseline Shortfall:   1.89 GiB (already-booted monitors not at baseline)
-RAM Needed for Monitor 3 (3840x2160, heavy): 4.51 GiB
-  Breakdown: session 1.15 GiB + framebuffer 0.49 GiB HiDPI (4 surfaces) + RFB 0.12 GiB + profile heavy 2.75 GiB
-Max Additional Monitors Fit Right Now: 0
-REFUSED: Monitor 3 needs 4.51 GiB, but only 3.69 GiB is safely available right now.
+== GhostDesk RAM check ==
+
+Monitor 3: 3840x2160, heavy profile (HiDPI)
+  Needs:           4.51 GiB
+  Free RAM:        5.50 GiB of 8.00 GiB
+  Kept for macOS:  2.00 GiB
+  Safe to use:     3.50 GiB
+  Memory pressure: NORMAL
+
+REFUSED: Not enough safe RAM.
+Monitor 3 needs 4.51 GiB, but only 3.50 GiB is safe to use right now.
+
+What to do:
+  - Pick a smaller screen or a lighter profile. Options that fit now:
+      1080p light (1.95 GiB), 1440p light (1.97 GiB), 4k light (2.04 GiB)
+  - Turn off HiDPI to cut memory use.
 ```
+
+When kernel memory pressure is `WARN` or `CRITICAL`, the check refuses even if free RAM looks sufficient. The message says so in plain words and suggests closing apps or waiting (lowering the resolution does not change memory pressure). Refusals always exit `1` and change nothing.
 
 If macOS refuses to spawn another Aqua session (concurrent GUI login ceiling on high-RAM Macs), `ghostdesk -m <ID> boot` and `boot --hide` wait a bounded time (~24 s) and print a session-limit diagnostic (sign-in reminder + how to stop an idle monitor or restart) with exit code `1` instead of hanging. `ghostdesk doctor` and `status` repeat the hint.
 
@@ -167,9 +175,11 @@ ghostdesk ui                 # http://127.0.0.1:4780/ (writes a private link)
 open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browser launcher
 ```
 
-- Shows **Monitor 0** as a protected, read-only host card, then every virtual monitor with live previews, live/reserved RAM, jobs, viewer state and names.
-- Header RAM bar shows total/used/reserved/safe RAM and kernel pressure.
-- Actions: **Start monitor / Open screen**, **Hide screens**, **Make default**, **Stop**, **Remove** (with confirmation), **Rename** in *More info*, and **Add monitor** with live `Check RAM` / RAM-gated **Create monitor** (shows the CLI output including the new login password).
+- Shows **Monitor 0** as a read-only *Your desktop* card, then every virtual monitor with a live preview, name and status.
+- The Memory panel shows used/free RAM, safe RAM for new monitors and a plain pressure label: `Memory OK`, `Memory tight` or `Memory very low`.
+- Main buttons: **Start monitor / Open screen**, **Hide screen**, **Stop**. *More info* holds the monitor name, account, screen, folder, jobs, **Make default** and **Remove monitor** (with confirmation).
+- **Add monitor** checks RAM automatically for the chosen screen and workload, shows a plain *Fits in your memory* or *Not enough memory right now* message (with optional details), and enables **Create monitor** only when the RAM gate passes. After creation it shows the sign-in name and password.
+- Errors in the web app are shown as short plain sentences. For example, a memory-pressure refusal reads *"Memory pressure is WARN. Close some apps or wait a minute, then try again."*
 - Browsing is read-only; only explicit buttons run CLI actions. The server binds `127.0.0.1` and requires the per-run token from `~/.ghostdesk_ui_token_<port>` (mode `600`) for the dashboard, API, previews and actions. Monitor 0 actions are rejected with HTTP 403.
 - On macOS, creating a monitor from the web app uses the standard administrator prompt (`osascript … with administrator privileges`) so `sysadminctl`/`launchctl` work without a terminal.
 
@@ -209,7 +219,7 @@ See [SECURITY.md](SECURITY.md) for details.
 
 - **"Remote Login (SSH) or Screen Sharing is currently OFF"** — enable both in System Settings → General → Sharing and keep Remote Management off.
 - **Monitor stays offline after sign-in** — your Mac may have reached its concurrent GUI login session limit. Stop an idle monitor (`ghostdesk -m <ID> shutdown`) or reboot, then `boot` again. Check `ghostdesk doctor`.
-- **Create refused** — read the printed reason: stop a monitor, pick a lower `--resolution`, or use `--profile light|standard`. `Safe Available RAM`, pending baseline and pressure are shown in the same block.
+- **Create or boot refused** — read the `REFUSED` line and the `What to do` steps. If memory pressure is `WARN`/`CRITICAL`, close apps or wait (GhostDesk starts new monitors only when pressure returns to `NORMAL`). If RAM is short, pick a smaller `--resolution`, use `--profile light`, or stop a running monitor. The check prints `Needs`, `Safe to use` and options that fit right now.
 - **Forgot a monitor's login password** — `ghostdesk monitor password <ID>` shows it; `--reset` sets a new one.
 - **Preview unavailable** — grant Screen Recording to `/bin/zsh` inside that monitor's user session, or check `ghostdesk -m <ID> logs`.
 
