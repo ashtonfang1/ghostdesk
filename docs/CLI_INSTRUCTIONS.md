@@ -14,11 +14,12 @@ ghostdesk doctor
 
 ```bash
 ./install.sh --user ghostdesk --user2 ghostdesk2 --resolution 1920x1080
+./install.sh --hackathontools ~/path/to/hackathontools            # copy a local hackathontools folder into Session 2
 ./install.sh --non-interactive --user ghostdesk --user2 ghostdesk2   # fails instead of prompting if a user is missing
 ./install.sh --single-session --user ghostdesk                      # only Session 1
 ```
 
-`./install.sh` sets up Session 1 `general` (Whatever, user `ghostdesk`, port `5901`) and Session 2 `hackathontools` (Hackathon Tools, user `ghostdesk2`, port `5902`), clones `ashtonfang1/hackathontools` into Session 2's workspace, builds `~/Applications/GhostDesk Sessions.app`, and installs `ghostdesk ui`.
+`./install.sh` sets up Session 1 `general` (Whatever, user `ghostdesk`, port `5901`) and Session 2 `hackathontools` (Hackathon Tools, user `ghostdesk2`, port `5902`), clones `ashtonfang1/hackathontools` (or copies your `--hackathontools <path>` folder) into Session 2's workspace, builds `~/Applications/GhostDesk Sessions.app`, and installs `ghostdesk ui`. Each session folder is private to you and that session's user (mode `700` + ACL; the installer warns if it must fall back to shared permissions).
 
 ---
 
@@ -48,7 +49,8 @@ ghostdesk ui --no-open          # server only
 - Cards in the sidebar preview each session using read-only screenshots from `ghostdesk peek` and status from `ghostdesk status --json`.
 - Clicking a card, pressing `1`/`2`, or using the arrow keys only changes what the dashboard shows. No action request is sent, and nothing in either session is clicked, typed into, stopped, or started.
 - Only the buttons change anything: **Open live view** (`ghostdesk --session <name> view`), **Hide viewers** (`ghostdesk hide`), and **Set as default** (`ghostdesk use <name>`).
-- Previews refresh only while the dashboard is open and polling. Closing the app leaves sessions running; if the app started the UI server, it stops that server on quit.
+- Previews refresh only while the dashboard is open and visible: the selected session about every 2 seconds, the other about every 6 seconds. Closing the app leaves sessions running; if the native app started the UI server, it stops that server on quit.
+- The UI server requires a per-run token for the dashboard, status, previews, and actions. It writes the token to `~/.ghostdesk_ui_token_<port>` (mode `600`); `ghostdesk ui` and the app open the private `?token=...` link. Opening `http://127.0.0.1:4780/` directly shows a locked page.
 
 **Session 2 (`hackathontools`):**
 
@@ -80,9 +82,10 @@ See [`SESSIONS.md`](SESSIONS.md) for the full guide, data layout, and troublesho
    ```
    - For Session 1, log in with your `ghostdesk` credentials; for Session 2, log in with `ghostdesk2`.
    - On each prompt, check **Remember this password in my keychain** and choose **Log in as yourself**.
-3. **Each Isolated Profile (`System Settings -> Privacy & Security` inside each viewer):**
+3. **Each Isolated Profile (`ghostdesk` and `ghostdesk2`; open `System Settings -> Privacy & Security` inside each viewer):**
    - **Screen & System Audio Recording:** Add `/bin/zsh` (required for `ghostdesk peek` and `ghostdesk record`) plus any pixel-capturing runtime (`python3`, `node`).
    - **Accessibility:** Add `/bin/zsh` plus any input-synthesizing runtime (`python3`, `node`, Chromium/Playwright).
+   - Repeat in **both** sessions so previews and automation work for Session 1 and Session 2.
 4. **Go Completely Invisible:**
    ```bash
    ghostdesk hide
@@ -201,6 +204,9 @@ Run `ghostdesk --session <name> boot` and finish the sign-in. If it still fails,
 
 **The Session Switcher app is blank or cannot reach the UI server**
 Run `ghostdesk ui --no-open` in Terminal to see Python errors. Install Python 3 (Xcode Command Line Tools) and re-run `./install.sh` to rebuild `~/Applications/GhostDesk Sessions.app`. A card showing **Offline** means that session is not booted: run `ghostdesk --session <name> boot`.
+
+**The browser shows "GhostDesk Sessions is locked" or "UI link expired"**
+Direct visits to `http://127.0.0.1:4780/` need the per-run token. Open `GhostDesk Sessions.app` or run `ghostdesk ui` to get the private link; if the server restarted, reopen it.
 
 **A session's viewer/preview is missing after switching cards**
 Switching cards is read-only and never boots or wakes a session. Use **Open live view** (or `ghostdesk --session <name> view`) to open the real viewer for that session.

@@ -70,7 +70,7 @@ How it works:
 
 - **Zero-impact browsing.** `GhostDesk Sessions.app` (installed to `~/Applications`) shows both sessions side by side with live read-only previews taken by `ghostdesk --session <name> peek`. Selecting a card only changes the app window — nothing is typed, clicked, stopped, or started in either session.
 - **Explicit actions only.** A session is touched only when you press **Open live view** (opens the real Screen Sharing viewer for that session), **Hide viewers**, or **Set as default**. Closing the app leaves both sessions running.
-- **Local only.** The UI server (`ui/session_ui_server.py`, Python 3 standard library only) listens on `127.0.0.1:4780`, requires a per-run token for button actions, and takes preview screenshots only while an app window is polling it.
+- **Local and token-protected.** The UI server (`ui/session_ui_server.py`, Python 3 standard library only) listens on `127.0.0.1:4780` and requires a per-run token for the dashboard, status, previews, and button actions. The token lives in a `0600` file in your home folder (`~/.ghostdesk_ui_token_<port>`). Previews pause when the window is hidden or closed; the selected session refreshes about every 2 seconds and the other about every 6 seconds.
 
 For a deeper dive, read [`docs/CONTEXT.md`](docs/CONTEXT.md) and [`docs/SESSIONS.md`](docs/SESSIONS.md).
 
@@ -108,7 +108,7 @@ cd ~/ghostdesk
 source ~/.zshrc
 ```
 
-`./install.sh` creates both isolated users (`ghostdesk` and `ghostdesk2`), configures Session 1 `general` and Session 2 `hackathontools` (cloning `ashtonfang1/hackathontools` into the Session 2 workspace), compiles `vdisplay`, builds `~/Applications/GhostDesk Sessions.app`, installs the LaunchAgents and CLI, locks your primary home folder to `700`, and runs `ghostdesk doctor`. Prefer your own account names? Use `./install.sh --user <name1> --user2 <name2>`; use `--single-session` to skip Session 2.
+`./install.sh` creates both isolated users (`ghostdesk` and `ghostdesk2`), configures Session 1 `general` and Session 2 `hackathontools` (cloning `ashtonfang1/hackathontools` into the Session 2 workspace), compiles `vdisplay`, builds `~/Applications/GhostDesk Sessions.app`, installs the LaunchAgents and CLI, locks your primary home folder to `700`, and runs `ghostdesk doctor`. Prefer your own account names? Use `./install.sh --user <name1> --user2 <name2>`; already have a local `hackathontools` folder? Pass `--hackathontools <path>` to copy it into Session 2 instead of cloning GitHub; use `--single-session` to skip Session 2.
 
 ### 1. Boot Both Sessions Once & Hide Them
 
@@ -174,8 +174,8 @@ The app previews both sessions with read-only screenshots and lets you switch ca
 | 1 | `general` | Whatever | `ghostdesk` | `5901` | `/Users/Shared/ghostdesk/sessions/general/workspace` |
 | 2 | `hackathontools` | Hackathon Tools | `ghostdesk2` | `5902` | `/Users/Shared/ghostdesk/sessions/hackathontools/workspace` |
 
-- Every session has its own macOS user, virtual monitor, clipboard, Dock, job list, viewer tunnel, and workspace. Session 2 cannot read Session 1's files or clipboard.
-- Session 2's workspace includes `hackathontools` cloned from `https://github.com/ashtonfang1/hackathontools.git` (with `.env.example` copied to `.env` when present) and a preconfigured `devlogs` job.
+- Every session has its own macOS user, virtual monitor, clipboard, Dock, job list, viewer tunnel, and workspace. Each session folder is private to you and that session's user (mode `700` plus an ACL), so Session 2 cannot enter or read Session 1's files or clipboard. If macOS refuses the ACL, the installer prints a note and falls back to shared folder permissions.
+- Session 2's workspace includes `hackathontools` cloned from `https://github.com/ashtonfang1/hackathontools.git` (with `.env.example` copied to `.env` when present) and a preconfigured `devlogs` job. Have a local copy? Run `./install.sh --hackathontools /path/to/hackathontools` to copy it into Session 2 instead (your original stays untouched).
 - Run any command against a specific session with `ghostdesk --session <name> <command>`. Without it, GhostDesk uses `GHOSTDESK_SESSION`, then `default_session` (initially `general`). Change the default with `ghostdesk use <name>`.
 
 ---
@@ -186,9 +186,11 @@ Apple prevents scripts from silently enabling sharing daemons or granting privac
 
 1. **Primary Working Profile (`System Settings -> General -> Sharing`):**
    - Turn **Remote Login** ON and **Screen Sharing** ON (ensure **Remote Management** is OFF).
-2. **Isolated `ghostdesk` Profile (`System Settings -> Privacy & Security` via `ghostdesk view`):**
+2. **Isolated Profiles (`ghostdesk` for Session 1 and `ghostdesk2` for Session 2):**
+   Sign into each session once (`ghostdesk view` or `ghostdesk --session hackathontools view`) and open `System Settings -> Privacy & Security` inside that session:
    - **Screen & System Audio Recording:** Add `/bin/zsh` (enables headless `ghostdesk peek` and `ghostdesk record`) plus any pixel-reading runtime (`python3`, `node`).
    - **Accessibility:** Add `/bin/zsh` plus any runtime that synthesizes clicks, keystrokes, or window control (`python3`, `node`, Playwright/Chromium helpers).
+   Do this in **both** sessions; otherwise previews or automation fail in the unconfigured session.
 
 ---
 
@@ -228,12 +230,12 @@ Apple prevents scripts from silently enabling sharing daemons or granting privac
 ## Security & Privacy Model
 
 - **Separate user accounts.** Every job, browser, macro, or AI agent runs as the isolated macOS user for its session (`ghostdesk` or `ghostdesk2`), not as you.
-- **Two isolated sessions.** Each session has its own macOS user, home folder, clipboard, keychain, virtual display, tunnel, and workspace. Session 2 cannot read Session 1's files or clipboard.
+- **Two isolated sessions.** Each session has its own macOS user, home folder, clipboard, keychain, virtual display, tunnel, and workspace. Session folders are mode `700` with an ACL for only that session's user and you (the installer warns if it has to fall back to shared permissions), so Session 2 cannot read Session 1's files or clipboard.
 - **Locked home folder.** `./install.sh` sets your primary home folder to `chmod 700` so the isolated accounts cannot read your personal files. `./uninstall.sh` restores the previous mode.
 - **Explicit shared folders.** Files cross only through each session's workspace (`/Users/Shared/ghostdesk/sessions/<name>/workspace/`) using `ghostdesk push` and `ghostdesk pull`.
 - **Clipboard stays isolated.** Sessions never share a pasteboard automatically. Use `ghostdesk --session <name> clip-set` / `clip-get` when you want to move text.
 - **Secrets only where you put them.** `ghostdesk env set KEY=VALUE` stores values in that session's `worker.env`, readable by the host and that session's user so isolated jobs can use them. Store only the tokens those jobs need, and remove them with `ghostdesk env unset KEY` when done. `hackathontools/.env` in Session 2 is created empty from `.env.example`; you add keys yourself.
-- **Read-only session UI.** The Session Switcher server listens on `127.0.0.1` only, requires a per-run token for button actions, serves a self-only Content Security Policy, and only runs fixed `ghostdesk` subcommands. Browsing and switching cards never change a running session.
+- **Read-only session UI.** The Session Switcher server listens on `127.0.0.1` only and requires a per-run token (stored in a `0600` file in your home folder) for the dashboard, status, previews, and button actions. It serves a self-only Content Security Policy and only runs fixed `ghostdesk` subcommands. Browsing and switching cards never change a running session.
 - **No telemetry.** GhostDesk makes no outbound connections of its own. Network traffic comes only from the apps and jobs you run.
 - **Local-only tunnels.** The viewer bridges listen on `127.0.0.1:5901` and `127.0.0.1:5902` and use a dedicated SSH key (`~/.ssh/ghostdesk_tunnel`). Nothing is exposed to your LAN by GhostDesk.
 

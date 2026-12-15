@@ -13,7 +13,11 @@ touch a session are the explicit buttons in the app:
   - Hide viewers    -> hides the Screen Sharing windows
   - Set as default  -> sets which session terminal commands use by default
 
-The server binds 127.0.0.1 only and requires a per-run token for POST actions.
+The server binds 127.0.0.1 only and requires a per-run token for the dashboard,
+API reads, previews and actions. The token is written to a 0600 file in the
+primary user's home folder (`~/.ghostdesk_ui_token_<port>`) so the app and
+`ghostdesk ui` can open the dashboard, while other local accounts cannot read
+session data or run actions. Browsing never modifies a running session.
 """
 
 from __future__ import annotations
@@ -34,15 +38,27 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 APP_NAME = "ghostdesk-ui"
 VERSION = "3.2.0"
 DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 DEFAULT_PORT = 4780
 REFRESH_INTERVAL = 2.0
-IDLE_TIMEOUT = 15.0
+PASSIVE_REFRESH_INTERVAL = 6.0
 MAX_BODY = 4096
+TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
+
+GATE_HTML = (
+    "<!DOCTYPE html><html><head><meta charset='utf-8'><title>GhostDesk Sessions</title>"
+    "<style>body{margin:0;background:#0b0d12;color:#e7eaf1;font-family:-apple-system,system-ui,sans-serif;"
+    "display:flex;align-items:center;justify-content:center;height:100vh}"
+    ".box{max-width:520px;padding:32px;text-align:center}h1{font-size:21px;margin:0 0 12px}"
+    "p{color:#8b93a5;line-height:1.6;margin:0;font-size:14px}</style></head>"
+    "<body><div class='box'><h1>GhostDesk Sessions is locked</h1>"
+    "<p>Open <strong>GhostDesk Sessions.app</strong> or run <code>ghostdesk ui</code> in Terminal "
+    "to get a private access link. This page does not expose session data.</p></div></body></html>"
+)
 
 CSP = (
     "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
@@ -84,12 +100,11 @@ def detect_mime(data: bytes) -> str:
 
 class SessionService:
     def __init__(self, global_dir: Path, cli_path: str | None = None,
-                 refresh_interval: float = REFRESH_INTERVAL, idle_timeout: float = IDLE_TIMEOUT):
+                 refresh_interval: float = REFRESH_INTERVAL):
         self.global_dir = Path(global_dir)
         self.sessions_dir = self.global_dir / "sessions"
         self.asset_dir = Path(__file__).resolve().parent
         self.refresh_interval = refresh_interval
-        self.idle_timeout = idle_timeout
         uid = getattr(os, "getuid", lambda: 0)()
         self.cache_dir = Path(tempfile.gettempdir()) / f"ghostdesk-ui-{uid}"
         self.cache_dir.mkdir(parents=True, exist_ok=True)
@@ -98,7 +113,7 @@ class SessionService:
         self._preview_locks: dict[str, threading.Lock] = {}
         self._previews: dict[str, dict] = {}
         self._status_cache: dict[str, tuple[float, dict]] = {}
-        self._last_activity = 0.0
+        self._last_preview_refresh: dict[str, float] = {}
         self._last_refresh = 0.0
         self._refreshing = False
 
@@ -210,10 +225,10 @@ class SessionService:
                 err = "Preview unavailable"
                 if proc is not None:
                     err = (proc.stderr.strip() or proc.stdout.strip() or err)
+                # Drop the old image so the dashboard shows the error instead of
+                # a stale screenshot that looks current.
                 with self._lock:
-                    prev = dict(self._previews.get(sid, {}))
-                    prev["error"] = err[:200]
-                    self._previews[sid] = prev
+                    self._previews[sid] = {"error": err[:200]}
                 return
             data = out.read_bytes()
             try:
@@ -242,21 +257,28 @@ class SessionService:
                     }
         except Exception as exc:  # noqa: BLE001 - preview failures must never crash the server
             with self._lock:
-                prev = dict(self._previews.get(sid, {}))
-                prev["error"] = str(exc)[:200]
-                self._previews[sid] = prev
+                self._previews[sid] = {"error": str(exc)[:200]}
         finally:
             lock.release()
 
-    def _refresh_previews(self, sessions: list[dict]) -> None:
+    def _refresh_previews(self, sessions: list[dict], active_id: str) -> None:
         try:
-            with self._lock:
-                if time.time() - self._last_activity > self.idle_timeout:
-                    return
+            now = time.time()
             for session in sessions:
-                status = self._status_for(session["id"])
-                if status.get("online"):
-                    self._refresh_one(session["id"])
+                sid = session["id"]
+                status = self._status_for(sid)
+                if not status.get("online"):
+                    continue
+                is_active = (not active_id) or (sid == active_id)
+                interval = (self.refresh_interval if is_active
+                            else max(self.refresh_interval * 3.0, PASSIVE_REFRESH_INTERVAL))
+                with self._lock:
+                    last = self._last_preview_refresh.get(sid, 0.0)
+                if now - last < interval:
+                    continue
+                with self._lock:
+                    self._last_preview_refresh[sid] = now
+                self._refresh_one(sid)
         finally:
             with self._lock:
                 self._refreshing = False
@@ -269,10 +291,9 @@ class SessionService:
         return None
 
     # ---------- snapshot ----------
-    def snapshot(self) -> dict:
+    def snapshot(self, active_id: str = "", token: str = "") -> dict:
         now = time.time()
         with self._lock:
-            self._last_activity = now
             should_refresh = (
                 not self._refreshing
                 and (now - self._last_refresh >= self.refresh_interval)
@@ -282,8 +303,9 @@ class SessionService:
                 self._last_refresh = now
         sessions = self.discover_sessions()
         if should_refresh:
-            threading.Thread(target=self._refresh_previews, args=(sessions,), daemon=True).start()
+            threading.Thread(target=self._refresh_previews, args=(sessions, active_id), daemon=True).start()
         out: list[dict] = []
+        token_q = f"token={quote(token, safe='')}&" if token else ""
         for session in sessions:
             status = self._status_for(session["id"])
             with self._lock:
@@ -291,7 +313,7 @@ class SessionService:
             has_preview = bool(pv.get("bytes"))
             preview = {
                 "available": has_preview,
-                "url": f"/api/sessions/{session['id']}/preview?v={int(pv.get('mtime', 0) * 1000)}" if has_preview else "",
+                "url": f"/api/sessions/{session['id']}/preview?{token_q}v={int(pv.get('mtime', 0) * 1000)}" if has_preview else "",
                 "updated_at": pv.get("updated_at", pv.get("mtime", 0)),
                 "error": pv.get("error", ""),
             }
@@ -358,7 +380,9 @@ class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt: str, *args) -> None:  # keep logs compact
-        sys.stderr.write("[ghostdesk-ui] " + (fmt % args) + "\n")
+        msg = fmt % args
+        msg = re.sub(r"(token=)[^&\s\"]+", r"\1<redacted>", msg)
+        sys.stderr.write("[ghostdesk-ui] " + msg + "\n")
 
     def _send(self, status: int, body, content_type: str = "application/json; charset=utf-8",
               extra_headers: dict[str, str] | None = None) -> None:
@@ -383,24 +407,38 @@ class Handler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, obj: dict) -> None:
         self._send(status, json.dumps(obj), "application/json; charset=utf-8")
 
-    def _authorized(self) -> bool:
+    def _authorized(self, parsed, allow_query: bool = False) -> bool:
         token = self.headers.get("X-GhostDesk-Token", "")
+        if allow_query and not token:
+            token = parse_qs(parsed.query).get("token", [""])[0]
         return secrets.compare_digest(token, self.server.token)  # type: ignore[attr-defined]
 
     def do_GET(self) -> None:  # noqa: N802
-        route = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        route = parsed.path
         if route == "/api/health":
             return self._send_json(200, {"ok": True, "app": APP_NAME, "version": VERSION})
         if route == "/api/sessions":
-            return self._send_json(200, self.server.service.snapshot())  # type: ignore[attr-defined]
+            if not self._authorized(parsed, allow_query=True):
+                return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
+            active = parse_qs(parsed.query).get("active", [""])[0]
+            return self._send_json(200, self.server.service.snapshot(active_id=active, token=self.server.token))  # type: ignore[attr-defined]
         m = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]+)/preview", route)
         if m:
+            if not self._authorized(parsed, allow_query=True):
+                return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
             result = self.server.service.get_preview(m.group(1))  # type: ignore[attr-defined]
             if not result:
                 return self._send_json(404, {"ok": False, "error": "No preview yet"})
             data, mime = result
             return self._send(200, data, mime, {"Cache-Control": "no-cache"})
         if route in ("/", "/index.html"):
+            if not self._authorized(parsed, allow_query=True):
+                gate = GATE_HTML.encode("utf-8")
+                return self._send(403, gate, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+                    "X-Frame-Options": "SAMEORIGIN",
+                })
             page = self.server.service.render_index(self.server.token)  # type: ignore[attr-defined]
             return self._send(200, page, "text/html; charset=utf-8", {
                 "Content-Security-Policy": CSP,
@@ -415,8 +453,9 @@ class Handler(BaseHTTPRequestHandler):
         return self._send_json(404, {"ok": False, "error": "Not found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        route = urlparse(self.path).path
-        if not self._authorized():
+        parsed = urlparse(self.path)
+        route = parsed.path
+        if not self._authorized(parsed):
             return self._send_json(403, {"ok": False, "error": "Missing or invalid UI token"})
         m = re.fullmatch(r"/api/sessions/([A-Za-z0-9_-]+)/action", route)
         if not m:
@@ -446,25 +485,41 @@ def make_server(host: str, port: int, service: SessionService) -> ThreadingHTTPS
     return httpd
 
 
+def write_token_file(path: Path, token: str) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(token + "\n", encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        print(f"Warning: could not write UI access token file {path}: {exc}", file=sys.stderr)
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="GhostDesk Session Switcher UI server")
     parser.add_argument("--port", type=int, default=int(os.environ.get("GHOSTDESK_UI_PORT", DEFAULT_PORT)))
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--open", action="store_true", help="Open the dashboard in the default browser")
     parser.add_argument("--refresh-interval", type=float, default=REFRESH_INTERVAL)
-    parser.add_argument("--idle-timeout", type=float, default=IDLE_TIMEOUT)
+    parser.add_argument("--token-file", default=None, help="Where to write the private access token (default: ~/.ghostdesk_ui_token_<port>)")
     args = parser.parse_args(argv)
 
     global_dir = Path(os.environ.get("GHOSTDESK_GLOBAL_DIR", DEFAULT_GLOBAL_DIR))
-    service = SessionService(global_dir, None, refresh_interval=args.refresh_interval, idle_timeout=args.idle_timeout)
+    service = SessionService(global_dir, None, refresh_interval=args.refresh_interval)
     try:
         httpd = make_server(args.host, args.port, service)
     except OSError as exc:
         print(f"Could not start GhostDesk Session UI on {args.host}:{args.port}: {exc}", file=sys.stderr)
         return 1
     actual_port = httpd.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
-    print(f"GhostDesk Session UI running at {url}", flush=True)
+    token_file = (Path(args.token_file).expanduser() if args.token_file
+                  else Path.home() / f"{TOKEN_FILE_PREFIX}{actual_port}")
+    write_token_file(token_file, httpd.token)
+    token_url = f"http://127.0.0.1:{actual_port}/?token={quote(httpd.token, safe='')}"
+    print(f"GhostDesk Session UI running at http://127.0.0.1:{actual_port}/ (private link in {token_file})", flush=True)
 
     def _request_stop(signum, frame) -> None:  # noqa: ARG001
         threading.Thread(target=httpd.shutdown, daemon=True).start()
@@ -472,11 +527,16 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
     if args.open:
-        threading.Timer(0.3, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.3, lambda: webbrowser.open(token_url)).start()
     try:
         httpd.serve_forever(poll_interval=0.25)
     finally:
         httpd.server_close()
+        try:
+            if token_file.is_file() and token_file.read_text(encoding="utf-8").strip() == httpd.token:
+                token_file.unlink()
+        except OSError:
+            pass
     return 0
 
 

@@ -258,14 +258,21 @@ run_one_off_exec() {
 }
 
 run_peek_capture() {
-  rm -f "$PEEK_DONE" "$PEEK_FILE"
-  if /usr/sbin/screencapture -x "$PEEK_FILE" >> "$CTL_DIR/runner.log" 2>&1; then
-    chmod 666 "$PEEK_FILE" 2>/dev/null || true
-    echo "0" > "$PEEK_DONE"
-  else
-    echo "1" > "$PEEK_DONE"
+  local req_id="${1:-}"
+  local out_file="$PEEK_FILE"
+  local done_file="$PEEK_DONE"
+  if [ -n "$req_id" ]; then
+    out_file="$CTL_DIR/peek_${req_id}.png"
+    done_file="$CTL_DIR/peek_${req_id}.done"
   fi
-  chmod 666 "$PEEK_DONE" 2>/dev/null || true
+  rm -f "$done_file" "$out_file"
+  if /usr/sbin/screencapture -x "$out_file" >> "$CTL_DIR/runner.log" 2>&1 && [ -s "$out_file" ]; then
+    chmod 666 "$out_file" 2>/dev/null || true
+    echo "0" > "$done_file"
+  else
+    echo "1" > "$done_file"
+  fi
+  chmod 666 "$done_file" 2>/dev/null || true
 }
 
 run_video_record() {
@@ -323,7 +330,7 @@ process_request_file() {
     reload-display) start_vdisplay ;;
     open-app)       run_open_app "$REQ_ARG" ;;
     exec)           run_one_off_exec "$REQ_ARG" "$REQ_ID" ;;
-    peek)           run_peek_capture ;;
+    peek)           run_peek_capture "$REQ_ID" ;;
     record)         run_video_record "$REQ_ARG" ;;
     clip-set)       run_clip_set ;;
     clip-get)       run_clip_get ;;

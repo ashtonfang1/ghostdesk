@@ -18,21 +18,23 @@ You can expect an initial reply within a few days.
 
 In scope:
 
-- Escaping from the isolated macOS user to the primary user's files or pasteboard.
+- Escaping from an isolated macOS user to the primary user's files or pasteboard.
+- Reading or altering another session's folder from a different isolated session.
+- Reading session data, previews, or the access token from another local account through the Session Switcher UI server on `127.0.0.1`.
 - Injecting commands through the request queue, job names, or environment handling.
-- Exposing the loopback tunnel beyond `127.0.0.1`.
+- Exposing the loopback viewer tunnels beyond `127.0.0.1`.
 - Privilege escalation through `install.sh`, `runner.sh`, or `uninstall.sh`.
 
 Out of scope:
 
-- Apps running as the isolated user that read data you deliberately wrote into `/Users/Shared/ghostdesk/`.
+- Reading shared program files in `/Users/Shared/ghostdesk/` (`bin/`, `ui/`, `examples/`, `runner.sh`, `heartbeat_worker.py`), which are intentionally readable by all local users.
 - Malware that already runs as your primary user.
 - Vulnerabilities in macOS, Screen Sharing, or third-party apps.
 
 ## Design notes
 
-- The isolated account is a standard macOS user, not an admin.
-- `install.sh` locks the primary home folder to `chmod 700`.
-- Only `/Users/Shared/ghostdesk/` is shared between accounts.
-- The viewer tunnel listens on `127.0.0.1` and uses a dedicated SSH key.
-- Secrets set with `ghostdesk env set` are stored in `/Users/Shared/ghostdesk/worker.env` and are readable by both accounts. Store only what isolated jobs need.
+- Each session runs as its own standard macOS user (`ghostdesk`, `ghostdesk2`), not an admin.
+- `install.sh` locks the primary home folder to `chmod 700` and creates each session folder with mode `700` plus an ACL that allows only that session's user and the primary user. If macOS refuses the ACL, the installer prints a note and falls back to shared permissions so sessions still work.
+- The two viewer tunnels listen on `127.0.0.1` (`5901` and `5902`) and use a dedicated SSH key.
+- Secrets set with `ghostdesk env set` are stored per session in `/Users/Shared/ghostdesk/sessions/<name>/worker.env`, readable by the primary user and that session's user only (when ACL isolation is active). Store only what isolated jobs need.
+- The Session Switcher UI server listens on `127.0.0.1:4780`, requires a per-run token for the dashboard, status, previews and actions, and keeps that token in a mode `600` file in the primary user's home folder. Opening the bare URL shows a locked page.

@@ -16,8 +16,9 @@ Mouse movements, clicks, keystrokes, full-screen browsers, screen recordings, an
 - Target a session on any command with `ghostdesk --session <name> <command>` (or `-s <name>`), or set `GHOSTDESK_SESSION=<name>`.
 - Without either, commands use the session named in `/Users/Shared/ghostdesk/default_session` (change it with `ghostdesk use <name>`).
 - List sessions with `ghostdesk sessions`. Use `ghostdesk boot-all` / `ghostdesk shutdown-all` for all sessions.
-- Session 2 (`hackathontools`) has `ashtonfang1/hackathontools` cloned at `/Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools` and a preconfigured `devlogs` job (`npm run devlogs` on localhost:3456). Keep hackathon tooling in Session 2 and general work in Session 1 unless the user says otherwise.
-- Never run the Session Switcher UI on behalf of the user as a way to "switch": clicking cards is read-only by design. Use `ghostdesk --session <name> ...` in the terminal for actual work, and leave `view`/`hide`/`use` decisions to the user.
+- Session 2 (`hackathontools`) has `ashtonfang1/hackathontools` cloned at `/Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools` (or copied from a local folder via `./install.sh --hackathontools <path>`) and a preconfigured `devlogs` job (`npm run devlogs` on localhost:3456). Keep hackathon tooling in Session 2 and general work in Session 1 unless the user says otherwise.
+- Session folders live at `/Users/Shared/ghostdesk/sessions/<name>/` and are private to the primary user plus that session's isolated user (mode `700` + ACL). Never copy secrets from one session's folder into another; use `ghostdesk --session <name> env set` or `push` for each session separately.
+- Never run the Session Switcher UI on behalf of the user as a way to "switch": clicking cards is read-only by design. Its server on `127.0.0.1:4780` requires the per-run token from `~/.ghostdesk_ui_token_4780` (mode `600`) for the dashboard, status, previews, and actions; do not copy that token into scripts or logs. Use `ghostdesk --session <name> ...` in the terminal for actual work, and leave `view`/`hide`/`use` decisions to the user.
 
 ## Agent Operating Primitives
 - **Check session health:** `ghostdesk sessions`, `ghostdesk --session <name> status [--json]`, and `ghostdesk --session <name> doctor`

@@ -17,7 +17,8 @@ Install both with `./install.sh`, or choose your own account names with `./insta
 /Users/Shared/ghostdesk/sessions/hackathontools/workspace/hackathontools
 ```
 
-- If the folder already contains `package.json`, the installer keeps it as-is.
+- Prefer your local copy? Run `./install.sh --hackathontools /path/to/hackathontools` (the folder must contain `package.json`). The installer copies it into the Session 2 workspace and leaves your original untouched.
+- If the Session 2 target folder already contains `package.json`, the installer keeps it as-is.
 - If the repository only contains an uploaded `.zip`, the installer unpacks the newest zip in place.
 - If `.env.example` exists and `.env` does not, it copies `.env.example` to `.env`. Fill in your own keys inside that file; nothing is committed or uploaded.
 - It preconfigures a `devlogs` job for Session 2:
@@ -63,6 +64,9 @@ ghostdesk --session general shutdown        # stop only Session 1; Session 2 kee
 | CLI | `~/.local/bin/ghostdesk` (symlink to `/Users/Shared/ghostdesk/bin/ghostdesk`) |
 | Session UI assets | `/Users/Shared/ghostdesk/ui/` |
 | Session Switcher app | `~/Applications/GhostDesk Sessions.app` |
+| UI access token (per run, mode 600) | `~/.ghostdesk_ui_token_<port>` |
+
+Each session folder is owned by you, mode `700`, plus an ACL that lets only that session's isolated user in. The other session's user cannot enter, list, read, or write it. If macOS refuses the ACL, `install.sh` prints a note and falls back to shared folder permissions so the session still works.
 
 A pre-3.2 single-session install is migrated automatically by `./install.sh`: its jobs, workspace, queue, and display files move into `sessions/general/`, and the old `com.ghostdesk.runner.plist` LaunchAgent is replaced by `com.ghostdesk.runner.general.plist`. Legacy single-session layouts still work at runtime until you re-run `./install.sh`.
 
@@ -71,7 +75,9 @@ A pre-3.2 single-session install is migrated automatically by `./install.sh`: it
 `./install.sh` builds `~/Applications/GhostDesk Sessions.app`:
 
 - **Native app** (default when Xcode Command Line Tools are present): a small Objective-C `WKWebView` window (`src/sessionui.m`) that starts the bundled Python 3 UI server on `127.0.0.1:4780`, loads the dashboard, and stops the server it started when you quit.
-- **Browser fallback** (when `clang` or the macOS SDK is missing): a small launcher that starts `ghostdesk ui --no-open` and opens `http://127.0.0.1:4780/` in your default browser.
+- **Browser fallback** (when `clang` or the macOS SDK is missing): a small launcher that starts `ghostdesk ui --no-open`, waits for the access token file, and opens `http://127.0.0.1:4780/?token=...` in your default browser.
+
+The server writes a per-run access token to `~/.ghostdesk_ui_token_<port>` (mode `600`). Opening `http://127.0.0.1:4780/` without that token shows a locked page and no session data; use the app or `ghostdesk ui` to get the private link. `ghostdesk ui` reads the token file when it reuses an already-running server.
 
 You can also launch the same dashboard from Terminal:
 
@@ -88,13 +94,13 @@ If the UI server is already running on the port, `ghostdesk ui` reuses it. The a
 
 1. **Cards are local selection.** Clicking Session 1 or Session 2 (or pressing `1` / `2`, or the arrow keys) only changes which session the dashboard displays. No request that changes a session is sent.
 2. **Previews are read-only.** The app shows screenshots captured with `ghostdesk --session <name> peek` (a headless `screencapture` inside that session) plus output from `ghostdesk --session <name> status --json`. It never injects clicks or keystrokes, never opens apps, and never stops or starts jobs.
-3. **Previews refresh only while the UI is open.** The server takes new screenshots only when the dashboard polls `/api/sessions` (every 2 seconds while a window is open). Close the app or tab and the screenshot loop stops.
+3. **Previews refresh only while the UI is open and visible.** The dashboard polls `/api/sessions` every 2 seconds while a window is open and visible; polling pauses while the tab or window is hidden and resumes when it is visible again. The selected session is refreshed about every 2 seconds and the other session about every 6 seconds. Close the app or tab and the screenshot loop stops.
 4. **Only explicit buttons change anything:**
    - **Open live view** runs `ghostdesk --session <name> view`: opens the real Screen Sharing viewer for that session. A session that is offline shows the button disabled.
    - **Hide viewers** runs `ghostdesk hide`: hides Screen Sharing windows on your desktop. Both sessions keep running.
    - **Set as default** runs `ghostdesk use <name>`: sets which session terminal commands use when `--session` is omitted.
-5. **Local and token-protected.** The server binds `127.0.0.1` only (port `4780` by default). Pages are served with a strict self-only Content Security Policy, and every action `POST` must include the per-run token injected into the page. Session IDs are validated against the session registry; the server only ever runs fixed `ghostdesk` subcommands (`status --json`, `peek`, `view`, `hide`, `use`).
-6. **Closing does nothing harmful.** Closing the window or quitting the app leaves every session running. If the native app started the UI server itself, it terminates that server on quit; running sessions are unaffected. The browser fallback leaves the idle server process running, but it stops taking screenshots as soon as the tab stops polling (within a few seconds), so quit it manually if you want the process gone.
+5. **Local and token-protected.** The server binds `127.0.0.1` only (port `4780` by default). The dashboard, `/api/sessions`, preview images, and `POST` actions all require the per-run token (stored in a `0600` file in your home folder). Pages are served with a strict self-only Content Security Policy, and the server only ever runs fixed `ghostdesk` subcommands (`status --json`, `peek`, `view`, `hide`, `use`). Session IDs are validated against the session registry.
+6. **Closing does nothing harmful.** Closing the window or quitting the app leaves every session running. If the native app started the UI server itself, it terminates that server on quit; running sessions are unaffected. The browser fallback leaves the idle server process running, but it stops taking screenshots as soon as the tab stops polling (within a few seconds); kill that python3 process or log out if you want it gone sooner.
 
 ### Dashboard at a glance
 
@@ -112,6 +118,9 @@ If the UI server is already running on the port, `ghostdesk ui` reuses it. The a
 | A card says Offline / preview missing | Boot that session: `ghostdesk --session <name> boot`, then sign in as its user and choose **Log in as yourself**. |
 | `devlogs` job exits right away | Run `ghostdesk --session hackathontools logs --job devlogs --recent`. Install Node.js inside Session 2 (`ghostdesk --session hackathontools exec "which npm"`) and add keys to the `hackathontools/.env` file. |
 | The app window says it is not reachable | Run `ghostdesk ui --no-open` in Terminal to see Python errors. Ensure Python 3 works (`xcode-select --install` provides `/usr/bin/python3`) and re-run `./install.sh`. |
+| Opening `http://127.0.0.1:4780/` directly shows "GhostDesk Sessions is locked" | Expected: the dashboard needs the per-run token. Open `GhostDesk Sessions.app` or run `ghostdesk ui`. |
+| Dashboard says "UI link expired" | The server restarted and issued a new token. Reopen `GhostDesk Sessions.app` or run `ghostdesk ui`. |
+| A session folder cannot be read by its own session | Check the installer output: if the ACL was refused it prints a note and falls back to shared permissions. Re-run `./install.sh` on a local APFS volume for private folders. |
 | Port 4780 is already in use | Run `ghostdesk ui --port 4790` for the browser dashboard, or stop the other program using `lsof -iTCP:4780`. |
 | `Open live view` does nothing | Allow your terminal/app to control **System Events** in `System Settings -> Privacy & Security -> Automation`, and check that Remote Login and Screen Sharing are ON. |
 | `./uninstall.sh` | Removes both runner LaunchAgents, the app, CLI, tunnel key, and `/Users/Shared/ghostdesk`. Both isolated macOS users are kept so their home folders are not deleted. |

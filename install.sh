@@ -10,16 +10,18 @@ HACKATHONTOOLS_REPO="https://github.com/ashtonfang1/hackathontools.git"
 
 USER1=""
 USER2=""
+HT_SOURCE=""
 VD_RES="1920x1080"
 NON_INTERACTIVE=0
 SINGLE_SESSION=0
 HOME_MODE_BEFORE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 700)"
 
 usage() {
-  echo "Usage: ./install.sh [--user <name>] [--user2 <name>] [--resolution <WxH>] [--non-interactive] [--single-session]"
+  echo "Usage: ./install.sh [--user <name>] [--user2 <name>] [--hackathontools <path>] [--resolution <WxH>] [--non-interactive] [--single-session]"
   echo ""
   echo "  --user <name>        macOS user for Session 1 (general / Whatever)  [default: ghostdesk]"
   echo "  --user2 <name>       macOS user for Session 2 (hackathontools)       [default: ghostdesk2]"
+  echo "  --hackathontools <path>  Copy an existing local hackathontools folder into Session 2 (default: clone GitHub)"
   echo "  --resolution <WxH>   Initial virtual monitor size for new sessions   [default: 1920x1080]"
   echo "  --non-interactive    Never prompt; fail if a user does not exist"
   echo "  --single-session     Install only Session 1 (skip the hackathontools session)"
@@ -33,6 +35,14 @@ while [ $# -gt 0 ]; do
       ;;
     --user2)
       USER2="$2"
+      shift 2
+      ;;
+    --hackathontools)
+      if [ $# -lt 2 ] || [ -z "$2" ]; then
+        echo "Error: --hackathontools requires a folder path (for example: --hackathontools ~/hackathontools)." >&2
+        exit 1
+      fi
+      HT_SOURCE="$2"
       shift 2
       ;;
     --resolution|-r)
@@ -69,6 +79,18 @@ if [[ ! "$VD_RES" =~ ^([0-9]+)x([0-9]+)$ ]]; then
 fi
 INIT_W="${match[1]}"
 INIT_H="${match[2]}"
+
+if [ -n "$HT_SOURCE" ]; then
+  case "$HT_SOURCE" in
+    "~"/*) HT_SOURCE="$HOME/${HT_SOURCE#\~/}" ;;
+    "~") HT_SOURCE="$HOME" ;;
+  esac
+  if [ ! -d "$HT_SOURCE" ] || [ ! -f "$HT_SOURCE/package.json" ]; then
+    echo "Error: --hackathontools '$HT_SOURCE' must be an existing folder containing package.json."
+    exit 1
+  fi
+  HT_SOURCE="$(cd "$HT_SOURCE" && pwd)"
+fi
 
 echo "== GhostDesk Multi-Session Installer =="
 if [ -z "$USER1" ]; then
@@ -148,19 +170,23 @@ if [ -f "$GLOBAL_DIR/config.env" ] && [ ! -f "$SESSIONS_DIR/general/session.env"
   fi
   sudo rm -f "$OLD_PLIST" 2>/dev/null || true
   sudo mkdir -p "$SESSIONS_DIR/general"
-  sudo chmod 777 "$SESSIONS_DIR/general"
+  sudo chown "$(id -un):staff" "$SESSIONS_DIR/general"
+  sudo chmod 700 "$SESSIONS_DIR/general"
   for item in jobs queue workspace worker.env display.env display_state state task_cmd task.log task.pid clipboard.txt clipboard.done peek.png peek.done record.mov record.done exec.out exec.done vdisplay.pid runner.log; do
     if [ -e "$GLOBAL_DIR/$item" ]; then
       sudo mv "$GLOBAL_DIR/$item" "$SESSIONS_DIR/general/" 2>/dev/null || true
     fi
   done
+  sudo chown -R "$(id -un):staff" "$SESSIONS_DIR/general" 2>/dev/null || true
   sudo rm -f "$GLOBAL_DIR/config.env" 2>/dev/null || true
   echo "Migration complete."
 fi
 
 echo "Configuring shared runtime, UI and session folders ($GLOBAL_DIR)..."
 sudo mkdir -p "$GLOBAL_DIR/bin" "$GLOBAL_DIR/examples" "$GLOBAL_DIR/ui" "$SESSIONS_DIR"
-sudo chmod 755 "$GLOBAL_DIR" "$GLOBAL_DIR/bin" "$GLOBAL_DIR/examples" "$GLOBAL_DIR/ui" "$SESSIONS_DIR"
+sudo chown "$(id -un):staff" "$SESSIONS_DIR"
+sudo chmod 755 "$GLOBAL_DIR" "$GLOBAL_DIR/bin" "$GLOBAL_DIR/examples" "$GLOBAL_DIR/ui"
+chmod 711 "$SESSIONS_DIR"
 
 # Record the previous home mode so uninstall.sh can restore it, then block the
 # isolated accounts from reading the primary user's personal files.
@@ -211,10 +237,27 @@ setup_session() {
   local snum="$4"
   local sport="$5"
   local sdir="$SESSIONS_DIR/$sname"
+  local login_user="$(id -un)"
+  local acl_ok=0
+  local acl_rights="read,write,execute,delete,append,readattr,writeattr,readextattr,writeextattr,list,search,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit"
   echo "Configuring session '$sname' ($slabel) for macOS user '$suser'..."
-  sudo mkdir -p "$sdir/jobs" "$sdir/queue" "$sdir/workspace"
-  sudo chmod 777 "$sdir" "$sdir/jobs" "$sdir/queue" "$sdir/workspace"
-  umask 000
+
+  # Each session folder is owned by you and accessible only to you and that
+  # session's isolated user (mode 700 + an ACL). The other session's user
+  # cannot enter, list, read, or write it.
+  mkdir -p "$sdir" "$sdir/jobs" "$sdir/queue" "$sdir/workspace"
+  sudo chown -R "$login_user:staff" "$sdir"
+  chmod 700 "$sdir"
+  if sudo chmod -R +a "$suser allow $acl_rights" "$sdir" 2>/dev/null && \
+     sudo -u "$suser" test -r "$sdir" -a -w "$sdir" -a -x "$sdir" 2>/dev/null; then
+    acl_ok=1
+    echo "  Session folder is private (700 + ACL for '$login_user' and '$suser')."
+  else
+    echo "  Note: Could not set per-session ACL on this system; using shared folder permissions for '$sname'."
+    chmod -R a+rwX "$sdir" 2>/dev/null || sudo chmod -R a+rwX "$sdir"
+  fi
+
+  umask 002
   cat > "$sdir/session.env" << EOF_SESSION
 SESSION_NAME="$sname"
 SESSION_LABEL="$slabel"
@@ -241,11 +284,17 @@ EOF_DISP
     echo "cd $sdir/workspace/hackathontools && npm run devlogs" > "$sdir/jobs/devlogs.cmd"
     echo "STOPPED" > "$sdir/jobs/devlogs.state"
   fi
-  touch "$sdir/jobs/default.log" "$sdir/jobs/default.state" "$sdir/state" "$sdir/display_state" "$sdir/worker.env" "$sdir/task.log"
+  touch "$sdir/jobs/default.log" "$sdir/jobs/default.state" "$sdir/state" "$sdir/display_state" \
+    "$sdir/worker.env" "$sdir/task.log" "$sdir/runner.log"
   chmod 666 "$sdir/display.env" "$sdir/task_cmd" "$sdir/jobs/default.cmd" "$sdir/jobs/default.log" \
-    "$sdir/jobs/default.state" "$sdir/state" "$sdir/display_state" "$sdir/worker.env" "$sdir/task.log" 2>/dev/null || true
+    "$sdir/jobs/default.state" "$sdir/state" "$sdir/display_state" "$sdir/worker.env" "$sdir/task.log" \
+    "$sdir/runner.log" 2>/dev/null || true
   if [ -f "$sdir/jobs/devlogs.cmd" ]; then
     chmod 666 "$sdir/jobs/devlogs.cmd" "$sdir/jobs/devlogs.state" 2>/dev/null || true
+  fi
+  if [ "$acl_ok" -eq 1 ] && ! sudo -u "$suser" test -r "$sdir/session.env" -a -w "$sdir/jobs" -a -w "$sdir/queue" -a -w "$sdir/workspace" 2>/dev/null; then
+    echo "  Note: ACL inheritance check failed; widening permissions for '$sname' so its session still works."
+    chmod -R a+rwX "$sdir" 2>/dev/null || sudo chmod -R a+rwX "$sdir"
   fi
 }
 
@@ -254,6 +303,18 @@ fetch_hackathontools() {
   local ht_dir="$sdir/workspace/hackathontools"
   if [ -f "$ht_dir/package.json" ]; then
     echo "hackathontools is already in the session 2 workspace."
+    return 0
+  fi
+  if [ -n "$HT_SOURCE" ]; then
+    rm -rf "$ht_dir"
+    mkdir -p "$ht_dir"
+    cp -R "$HT_SOURCE/." "$ht_dir/"
+    echo "Copied local hackathontools from $HT_SOURCE into Session 2: $ht_dir"
+    if [ -f "$ht_dir/.env.example" ] && [ ! -f "$ht_dir/.env" ]; then
+      cp "$ht_dir/.env.example" "$ht_dir/.env"
+    fi
+    chmod -R a+rwX "$ht_dir" 2>/dev/null || true
+    echo "hackathontools is ready in session 2: $ht_dir"
     return 0
   fi
   if command -v git >/dev/null 2>&1; then
@@ -423,11 +484,20 @@ EOF_APP_PLIST
   else
     cat > "$macos_dir/GhostDeskSessions" << 'EOF_APP_LAUNCHER'
 #!/bin/zsh
+TOKEN_FILE="$HOME/.ghostdesk_ui_token_4780"
 if ! curl -s -m 1 http://127.0.0.1:4780/api/health 2>/dev/null | grep -q '"ghostdesk-ui"'; then
   nohup "$HOME/.local/bin/ghostdesk" ui --no-open >/dev/null 2>&1 &
-  sleep 0.8
+  for _ in {1..30}; do
+    [ -s "$TOKEN_FILE" ] && break
+    sleep 0.2
+  done
 fi
-open "http://127.0.0.1:4780/"
+TOKEN="$(tr -d '[:space:]' < "$TOKEN_FILE" 2>/dev/null)"
+if [ -n "$TOKEN" ]; then
+  open "http://127.0.0.1:4780/?token=${TOKEN}"
+else
+  open "http://127.0.0.1:4780/"
+fi
 EOF_APP_LAUNCHER
     chmod 755 "$macos_dir/GhostDeskSessions"
     echo "Installed GhostDesk Sessions launcher (opens the Session Switcher in your browser): $app_dir"

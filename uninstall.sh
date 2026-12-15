@@ -44,6 +44,7 @@ fi
 
 defaults delete com.apple.ScreenSharing NSAppSleepDisabled >/dev/null 2>&1 || true
 rm -f "$HOME/.local/bin/ghostdesk" "$KEY_PATH" "$KEY_PATH.pub"
+rm -f "$HOME"/.ghostdesk_ui_token_*(N) 2>/dev/null || true
 rm -rf "$HOME/Applications/GhostDesk Sessions.app"
 sudo rm -rf "$CTL_DIR"
 

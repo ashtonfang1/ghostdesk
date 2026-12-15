@@ -134,10 +134,12 @@ static NSString *const kUIBaseURL = @"http://127.0.0.1:4780";
             BOOL ok = (error == nil && status == 200);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (ok) {
-                    [self loadUI];
-                    return;
-                }
-                if (!self.serverStarted && attempts > 0) {
+                    NSString *token = [self currentToken];
+                    if (token) {
+                        [self loadUIWithToken:token];
+                        return;
+                    }
+                } else if (!self.serverStarted && attempts > 0) {
                     [self startServer];
                 }
                 if (attempts > 0) {
@@ -153,12 +155,32 @@ static NSString *const kUIBaseURL = @"http://127.0.0.1:4780";
     [task resume];
 }
 
-- (void)loadUI {
+- (NSString *)tokenFilePath {
+    return [NSHomeDirectory() stringByAppendingPathComponent:@".ghostdesk_ui_token_4780"];
+}
+
+- (NSString *)currentToken {
+    NSString *raw = [NSString stringWithContentsOfFile:[self tokenFilePath]
+                                             encoding:NSUTF8StringEncoding
+                                                error:nil];
+    if (!raw) return nil;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    return trimmed.length > 0 ? trimmed : nil;
+}
+
+- (void)loadUIWithToken:(NSString *)token {
     if (self.uiLoaded) return;
     self.uiLoaded = YES;
     self.errorShown = NO;
-    NSURL *url = [NSURL URLWithString:[kUIBaseURL stringByAppendingString:@"/"]];
-    [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
+    NSCharacterSet *allowed = [NSCharacterSet URLQueryAllowedCharacterSet];
+    NSString *encoded = [token stringByAddingPercentEncodingWithAllowedCharacters:allowed];
+    NSString *urlString = [NSString stringWithFormat:@"%@/?token=%@", kUIBaseURL, encoded];
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (url) {
+        [self.webView loadRequest:[NSURLRequest requestWithURL:url]];
+    } else {
+        [self showErrorPage];
+    }
 }
 
 - (void)showErrorPage {

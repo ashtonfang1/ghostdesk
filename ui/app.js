@@ -205,7 +205,7 @@
     els.btnHide.disabled = state.busy || !state.sessions.length;
 
     var pv = s.preview || {};
-    if (s.online && pv.available && pv.url) {
+    if (s.online && pv.available && pv.url && !pv.error) {
       if (els.previewImg.dataset.session !== s.id) {
         els.previewImg.dataset.session = s.id;
         delete els.previewImg.dataset.url;
@@ -317,8 +317,17 @@
   }
 
   function refresh() {
-    fetch('/api/sessions', { cache: 'no-store' })
+    if (document.hidden) {
+      schedulePoll();
+      return;
+    }
+    var active = state.selectedId ? encodeURIComponent(state.selectedId) : '';
+    fetch('/api/sessions?active=' + active, {
+      cache: 'no-store',
+      headers: { 'X-GhostDesk-Token': token },
+    })
       .then(function (res) {
+        if (res.status === 403) throw new Error('UI link expired – reopen GhostDesk Sessions');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         return res.json();
       })
@@ -337,9 +346,9 @@
         els.refreshState.classList.remove('offline');
         renderAll();
       })
-      .catch(function () {
+      .catch(function (err) {
         state.connected = false;
-        els.refreshState.textContent = 'UI server offline – retrying';
+        els.refreshState.textContent = (err && err.message) || 'UI server offline – retrying';
         els.refreshState.classList.add('offline');
       })
       .finally(schedulePoll);
@@ -349,6 +358,7 @@
     if (state.selectedId === id) return;
     state.selectedId = id;
     renderAll();
+    refresh();
   }
 
   function runAction(action) {
@@ -429,6 +439,10 @@
       selectSession(state.sessions[idx].id);
       e.preventDefault();
     }
+  });
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) refresh();
   });
 
   setInterval(updateAgeLabel, 1000);
