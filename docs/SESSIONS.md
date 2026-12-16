@@ -30,6 +30,7 @@ Each monitor gets:
 | LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` with argument `m<ID>`, `LimitLoadToSessionType = Aqua` |
 | State | `/Users/Shared/ghostdesk/monitors/m<ID>/` — `monitor.env`, `display.env`, `display_state`, `vdisplay.pid`, `runner.pid`, `worker.env`, `login_password` (optional), `queue/`, `jobs/`, `workspace/`, `runner.log` |
 | Viewer | separate `Screen Sharing` client on `vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>` for the monitor's own session (not a mirror of the host). `view` opens it only while the monitor is online; if Screen Sharing asks, choose **Log In** as `ghostdesk<ID>` |
+| Speed | 30 Hz virtual display by default; the runner runs `bin/ghostdesk-speed` (reduced transparency/motion, no window/Dock/Space animations) and `bin/ghostdesk-wallpaper` (solid static wallpaper) on boot. `ghostdesk -m <ID> speed` applies these live |
 
 ## Naming and selecting
 
@@ -54,6 +55,11 @@ ghostdesk monitors                   # list all, current default marked
 - Separate clipboards (`clip-set`/`clip-get`) and env files (`worker.env`).
 - Separate browser profiles, Dock, Cmd+Tab switcher and windows per monitor.
 - Removing a monitor deletes only `monitors/m<ID>/` and its LaunchAgent/tunnel; `--delete-user` also deletes the `ghostdesk<ID>` account. Monitor 0 is never affected.
+
+## Speed defaults
+
+- Viewer lag is not caused by free RAM. Each monitor session applies fast visual defaults as its own user: reduced transparency/motion, no window open/close/resize animations, calmer Dock/Spaces and Stage Manager off (`bin/ghostdesk-speed`), plus a solid static wallpaper via NSWorkspace (`bin/ghostdesk-wallpaper`, no Automation permission; a custom wallpaper you chose is kept). The runner schedules these at every boot and after a display reload.
+- New monitors start at **30 Hz**; existing monitors get 30 Hz / non-HiDPI / 1080p (if larger) when you run `ghostdesk -m <ID> speed`. For the viewer, choose **View → Adaptive Quality** in the Screen Sharing menu bar (Full Quality is heavier). `ghostdesk perf` and `ghostdesk doctor` show display load and CPU-heavy processes.
 
 ## Viewer hotkey, lock and clicks
 

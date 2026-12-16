@@ -28,11 +28,16 @@ IDs auto-increment with no fixed cap in code (`next_monitor_id` finds the highes
 | LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` (`LimitLoadToSessionType = Aqua`, `RunAtLoad`), running `/Users/Shared/ghostdesk/runner.sh m<ID>` |
 | Tunnel | Loopback forward `127.0.0.1:<TUNNEL_PORT> -> 127.0.0.1:5900`, port probed from `5900 + ID` upward if occupied |
 | Viewer | `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"` — one separate client per monitor, opened by `view` only while the monitor is online; choose Log In if Screen Sharing asks (never mirrors the host) |
-| Virtual display | `vdisplay --serial <ID>` inside the Aqua session; geometry in `display.env` (`VD_WIDTH`, `VD_HEIGHT`, `VD_REFRESH`, `VD_HIDPI`), runtime state in `display_state` |
-| Runner | `runner.sh m<ID>` writes `runner.pid`, exports `GHOSTDESK_MONITOR`, and serves `queue/`, `jobs/`, `workspace/`, clipboard, peek/record |
+| Virtual display | `vdisplay --serial <ID>` inside the Aqua session; geometry in `display.env` (`VD_WIDTH`, `VD_HEIGHT`, `VD_REFRESH` default 30, `VD_HIDPI`), runtime state in `display_state` |
+| Runner | `runner.sh m<ID>` writes `runner.pid`, exports `GHOSTDESK_MONITOR`, runs `bin/ghostdesk-speed` for fast session defaults and `bin/ghostdesk-wallpaper` for a static wallpaper, and serves `queue/`, `jobs/`, `workspace/`, clipboard, peek/record |
 | Default monitor | `/Users/Shared/ghostdesk/default_monitor` (set by `ghostdesk use`) |
 
-`src/vdisplay.m` queries the active display count dynamically (`CGGetActiveDisplayList(0, NULL, &count)`), clamps sizes to 7680×4320, accepts `--serial`, `--info`, `--hidpi`, and writes state to the monitor folder. There is no 1-monitor or 4-monitor cap anywhere.
+`src/vdisplay.m` queries the active display count dynamically (`CGGetActiveDisplayList(0, NULL, &count)`), clamps sizes to 7680×4320, accepts `--serial`, `--info`, `--refresh`, `--hidpi`, and writes state to the monitor folder. There is no 1-monitor or 4-monitor cap anywhere.
+
+### Speed defaults
+
+Screen Sharing lag is CPU/GPU-bound, not RAM-bound. `scripts/speed.sh` (installed as `/Users/Shared/ghostdesk/bin/ghostdesk-speed`) runs as the monitor user at session start: it sets `com.apple.universalaccess reduceTransparency`/`reduceMotion`, disables `NSAutomaticWindowAnimationsEnabled` and `NSWindowResizeTime` animations, calms the Dock/Spaces and turns Stage Manager off for that user only, then restarts that session's Dock/SystemUIServer/WindowManager. `src/wallpaper.m` (installed as `bin/ghostdesk-wallpaper`) creates a solid 32×32 PNG in the monitor user's Caches and calls `NSWorkspace setDesktopImageURL:forScreen:options:error:` for every screen in the session (no Automation permission; only Apple's own `/System/` and `/Library/` wallpapers are replaced, so any picture the user picked is kept). The runner schedules the wallpaper helper after `start_vdisplay` and after `reload-display`. New monitors write `VD_REFRESH=30`; `ghostdesk -m <ID> speed` applies the same settings live via a monitor `exec` plus display reload, and `ghostdesk perf` reports display load, App Nap state and top CPU processes.
+ The Screen Sharing viewer's Adaptive Quality option is chosen in its View menu; GhostDesk does not change that per-connection setting.
 
 ### Naming
 

@@ -112,7 +112,7 @@ load_display_env() {
   VD_HIDPI="$(env_get "$DISPLAY_ENV" VD_HIDPI)"
   VD_WIDTH="${VD_WIDTH:-1920}"
   VD_HEIGHT="${VD_HEIGHT:-1080}"
-  VD_REFRESH="${VD_REFRESH:-60}"
+  VD_REFRESH="${VD_REFRESH:-30}"
   VD_HIDPI="${VD_HIDPI:-0}"
 }
 
@@ -573,19 +573,35 @@ enqueue_request() {
   mv -f "$tmp_req" "$final_req"
 }
 
-# Open a System Settings URL inside the monitor's own Aqua session.
-open_monitor_url() {
-  local url="$1"
+# Run a short synchronous command inside the monitor's Aqua session and print
+# its output. Returns the command's exit code (1 on timeout).
+run_monitor_command() {
+  local cmd="$1"
+  local timeout_ticks="${2:-100}"
   local req_id="$(date +%s)_$$_$RANDOM"
   local out_file="$CTL_DIR/exec_${req_id}.out"
   local done_file="$CTL_DIR/exec_${req_id}.done"
   rm -f "$done_file" "$out_file" 2>/dev/null || true
-  enqueue_request "exec" "default" "open '$url'" "$req_id"
-  for _ in {1..80}; do
+  enqueue_request "exec" "default" "$cmd" "$req_id"
+  local i
+  for (( i = 0; i < timeout_ticks; i++ )); do
     [ -f "$done_file" ] && break
     sleep 0.1
   done
+  local rc=1
+  [ -f "$out_file" ] && cat "$out_file"
+  if [ -f "$done_file" ]; then
+    rc="$(cat "$done_file" 2>/dev/null || echo 1)"
+  else
+    echo "(monitor command did not finish)" >&2
+  fi
   rm -f "$out_file" "$done_file" 2>/dev/null || true
+  return "${rc:-1}"
+}
+
+# Open a System Settings URL inside the monitor's own Aqua session.
+open_monitor_url() {
+  run_monitor_command "open $(printf '%q' "$1")" 80 >/dev/null 2>&1 || true
 }
 
 wait_for_job_state() {
@@ -1486,7 +1502,7 @@ EOF_MON
   cat > "$NEW_DIR/display.env" << EOF_DISP
 VD_WIDTH=$W
 VD_HEIGHT=$H
-VD_REFRESH=60
+VD_REFRESH=30
 VD_HIDPI=$HIDPI
 EOF_DISP
   touch "$NEW_DIR/worker.env" "$NEW_DIR/display_state" "$NEW_DIR/runner.log" "$NEW_DIR/state" "$NEW_DIR/jobs/default.log" "$NEW_DIR/jobs/default.state"
@@ -1922,6 +1938,177 @@ EOF_MONITOR_HELP
   esac
 }
 
+cmd_speed() {
+  local REFRESH_ARG="30"
+  local RES_SPEC=""
+  local RES_EXPLICIT=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --resolution|-r)
+        [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }
+        RES_SPEC="$2"
+        RES_EXPLICIT=1
+        shift 2
+        ;;
+      --refresh)
+        [ $# -ge 2 ] || { echo "Error: --refresh requires a value." >&2; exit 1; }
+        REFRESH_ARG="$2"
+        shift 2
+        ;;
+      -h|--help)
+        echo "Usage: ghostdesk -m <ID> speed [--resolution WxH|preset] [--refresh 30..120]"
+        echo "Applies fast settings now and for future boots:"
+        echo "  - 30 Hz refresh (default)"
+        echo "  - no HiDPI; 1920x1080 when the display is larger than 1080p"
+        echo "  - reduced transparency/motion and no window/Dock/Space animations"
+        echo "  - static solid-color wallpaper"
+        echo "Use --resolution or --refresh to choose a different size or rate."
+        exit 0
+        ;;
+      *) echo "Unknown option: $1" >&2; exit 1 ;;
+    esac
+  done
+  if ! [[ "$REFRESH_ARG" == <-> ]] || [ "$REFRESH_ARG" -lt 30 ] || [ "$REFRESH_ARG" -gt 120 ]; then
+    echo "Error: --refresh must be a number from 30 to 120." >&2
+    exit 1
+  fi
+  REFRESH_ARG=$((10#$REFRESH_ARG))
+  local NEW_RES_W="" NEW_RES_H=""
+  if [ -n "$RES_SPEC" ]; then
+    if ! parse_resolution "$RES_SPEC"; then
+      echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
+      exit 1
+    fi
+    NEW_RES_W="$NEW_W"
+    NEW_RES_H="$NEW_H"
+  fi
+  load_display_env
+  local CUR_W="${VD_WIDTH:-1920}" CUR_H="${VD_HEIGHT:-1080}" CUR_REFRESH="${VD_REFRESH:-30}" CUR_HIDPI="${VD_HIDPI:-0}"
+  local TARGET_W="$CUR_W" TARGET_H="$CUR_H" TARGET_HIDPI=0 TARGET_REFRESH="$REFRESH_ARG"
+  if [ "$RES_EXPLICIT" -eq 1 ]; then
+    TARGET_W="$NEW_RES_W"
+    TARGET_H="$NEW_RES_H"
+  elif [ $((CUR_W * CUR_H)) -gt 2073600 ]; then
+    TARGET_W=1920
+    TARGET_H=1080
+  fi
+  local DISPLAY_CHANGED=0
+  if [ "$TARGET_W" != "$CUR_W" ] || [ "$TARGET_H" != "$CUR_H" ] || [ "$TARGET_REFRESH" != "$CUR_REFRESH" ] || [ "$TARGET_HIDPI" != "$CUR_HIDPI" ]; then
+    DISPLAY_CHANGED=1
+  fi
+  umask 000
+  cat << EOF_DENV > "$DISPLAY_ENV"
+VD_WIDTH=$TARGET_W
+VD_HEIGHT=$TARGET_H
+VD_REFRESH=$TARGET_REFRESH
+VD_HIDPI=$TARGET_HIDPI
+EOF_DENV
+  echo "== Speed settings for Monitor $MONITOR_ID ($MONITOR_NAME) =="
+  echo "Display:  ${TARGET_W}x${TARGET_H} @ ${TARGET_REFRESH} Hz, HiDPI=${TARGET_HIDPI} (was ${CUR_W}x${CUR_H} @ ${CUR_REFRESH} Hz, HiDPI=${CUR_HIDPI})"
+  defaults write com.apple.ScreenSharing NSAppSleepDisabled -bool YES >/dev/null 2>&1 || true
+  if runner_alive; then
+    local SPEED_BIN="$GLOBAL_DIR/bin/ghostdesk-speed"
+    local WALL_BIN="$GLOBAL_DIR/bin/ghostdesk-wallpaper"
+    if [ -x "$SPEED_BIN" ]; then
+      if run_monitor_command "$(printf '%q' "$SPEED_BIN")" 80 >/dev/null 2>&1; then
+        echo "Visuals:  transparency/motion reduced; window, Dock and Space animations off"
+      else
+        echo "Visuals:  speed helper did not finish (try: ghostdesk -m $MONITOR_ID exec '$SPEED_BIN')"
+      fi
+    else
+      echo "Visuals:  speed helper missing (re-run ./install.sh); saved display settings still apply"
+    fi
+    if [ "$DISPLAY_CHANGED" -eq 1 ]; then
+      enqueue_request "reload-display"
+      local _w
+      for _w in {1..30}; do
+        grep -qE "${TARGET_W}x${TARGET_H}@${TARGET_REFRESH}Hz 1x|SESSION_VIRTUAL_DISPLAY" "$DISPLAY_STATE" 2>/dev/null && break
+        sleep 0.2
+      done
+    fi
+    if [ -x "$WALL_BIN" ]; then
+      run_monitor_command "$(printf '%q' "$WALL_BIN")" 80 2>/dev/null | sed 's/^/Wallpaper: /' || true
+    fi
+    echo "Live:     $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'reloading')"
+  else
+    echo "Monitor is offline. The fast session defaults, static wallpaper and display settings apply on next boot."
+  fi
+  echo "Viewer:   For the fastest updates, choose View > Adaptive Quality in the Screen Sharing menu bar (Full Quality is heavier)."
+  echo "Tip:      If 30 Hz still lags, try 'ghostdesk -m $MONITOR_ID speed --refresh 30 --resolution 1600x900' (fewer pixels = less encoding)."
+}
+
+cmd_perf() {
+  echo "== GhostDesk Performance Check =="
+  echo "Free RAM is usually not the limit. Viewer lag comes from display size/refresh,"
+  echo "Screen Sharing encoding/decoding, and visual effects inside the monitor."
+  echo ""
+  echo "-- System right now --"
+  local load_line=""
+  load_line="$(uptime 2>/dev/null | sed 's/.*load averages*: //')"
+  [ -n "$load_line" ] && echo "Load average: $load_line"
+  local top_lines=""
+  top_lines="$(top -l 1 -n 0 2>/dev/null | grep -E '^(CPU usage|PhysMem):' | sed 's/^/  /')"
+  if [ -n "$top_lines" ]; then
+    echo "$top_lines"
+  else
+    sysctl -n vm.swapusage 2>/dev/null | sed 's/^/Swap: /'
+  fi
+  echo "-- Top CPU processes --"
+  ps -axo %cpu=,pid=,user=,comm= 2>/dev/null | sort -rn | head -n 12 | awk '{ cpu=$1; if (cpu+0 <= 0) next; pid=$2; user=$3; $1=$2=$3=""; sub(/^ +/, ""); printf "  %5s%%  pid %-6s %-12s %s\n", cpu, pid, user, $0 }' | head -n 8
+  echo "-- Screen Sharing viewer --"
+  local nap=""
+  nap="$(defaults read com.apple.ScreenSharing NSAppSleepDisabled 2>/dev/null || true)"
+  if [ "$nap" = "1" ]; then echo "App Nap disabled: yes"; else echo "App Nap disabled: no (re-run ./install.sh)"; fi
+  echo "Quality: choose View > Adaptive Quality in the Screen Sharing menu bar for the fastest updates (Full Quality is heavier)."
+  local ids=($(list_monitor_ids))
+  if [ ${#ids[@]} -eq 0 ]; then
+    echo ""
+    echo "No virtual monitors yet."
+    return 0
+  fi
+  local id sf muser mname
+  for id in $ids; do
+    sf="$MONITORS_DIR/m$id/monitor.env"
+    muser="$(env_get "$sf" BG_USER)"; [ -z "$muser" ] && muser="ghostdesk$id"
+    mname="$(env_get "$sf" NAME)"; [ -z "$mname" ] && mname="Monitor $id"
+    local DENV="$MONITORS_DIR/m$id/display.env"
+    local dw="$(env_get "$DENV" VD_WIDTH)" dh="$(env_get "$DENV" VD_HEIGHT)" dr="$(env_get "$DENV" VD_REFRESH)" dhd="$(env_get "$DENV" VD_HIDPI)"
+    dw="${dw:-1920}"; dh="${dh:-1080}"; dr="${dr:-30}"; dhd="${dhd:-0}"
+    echo ""
+    echo "-- Monitor $id ($mname) --"
+    awk -v w="$dw" -v h="$dh" -v r="$dr" -v hi="$dhd" 'BEGIN { mp = w*h*(hi == 1 ? 4 : 1)/1000000; printf "Display: %dx%d @ %s Hz, HiDPI=%s (%.1f MP per frame, %.0f MP/s at %s Hz)\n", w, h, r, hi, mp, mp*r, r }'
+    local online=0
+    if [ -f "$MONITORS_DIR/m$id/runner.pid" ] && kill -0 "$(cat "$MONITORS_DIR/m$id/runner.pid" 2>/dev/null)" 2>/dev/null; then
+      online=1
+    fi
+    if [ "$online" -eq 1 ]; then echo "Session: ONLINE (Aqua runner active)"; else echo "Session: offline"; fi
+    local heavy=0
+    [ "$dhd" = "1" ] && heavy=1
+    if awk -v w="$dw" -v h="$dh" -v r="$dr" 'BEGIN { exit !((w+0)*(h+0) > 2073600 || r+0 > 30) }'; then
+      heavy=1
+    fi
+    if [ "$heavy" -eq 1 ]; then
+      echo "[WARN] Heavy display load: HiDPI, more than 1080p or more than 30 Hz makes"
+      echo "       screensharingd encode many more pixels. Run: ghostdesk -m $id speed"
+    else
+      echo "[OK]   Display load is in the fast range."
+    fi
+    if [ "$online" -eq 1 ] && [ -x "$GLOBAL_DIR/bin/ghostdesk-speed" ]; then
+      local fx="" _saved_ctl="$CTL_DIR" _saved_queue="$CMD_QUEUE_DIR"
+      CTL_DIR="$MONITORS_DIR/m$id"
+      CMD_QUEUE_DIR="$CTL_DIR/queue"
+      fx="$(run_monitor_command 'printf "reduceTransparency=%s reduceMotion=%s\n" "$(defaults read com.apple.universalaccess reduceTransparency 2>/dev/null || echo 0)" "$(defaults read com.apple.universalaccess reduceMotion 2>/dev/null || echo 0)"' 50 2>/dev/null || true)"
+      CTL_DIR="$_saved_ctl"
+      CMD_QUEUE_DIR="$_saved_queue"
+      [ -n "$fx" ] && echo "Effects: $fx (1 = reduced)"
+    fi
+  done
+  echo ""
+  echo "If lag remains: run 'ghostdesk -m <ID> speed', pick View > Adaptive Quality in the viewer,"
+  echo "and check the top CPU process above: high WindowServer = rendering, high screensharingd or"
+  echo "Screen Sharing = encoding/decoding, high app = that app is busy."
+}
+
 cmd_doctor() {
   echo "== GhostDesk Multi-Monitor Diagnostics =="
   require_python
@@ -1990,6 +2177,13 @@ cmd_doctor() {
     else
       echo "  [WARN] LaunchAgent missing for '$muser' (run 'ghostdesk monitor repair $id')"
     fi
+    local mdenv="$MONITORS_DIR/m$id/display.env"
+    local mdw="$(env_get "$mdenv" VD_WIDTH)" mdh="$(env_get "$mdenv" VD_HEIGHT)" mdr="$(env_get "$mdenv" VD_REFRESH)" mdhp="$(env_get "$mdenv" VD_HIDPI)"
+    mdw="${mdw:-1920}"; mdh="${mdh:-1080}"; mdr="${mdr:-30}"; mdhp="${mdhp:-0}"
+    echo "  Display: ${mdw}x${mdh} @ ${mdr} Hz (HiDPI=${mdhp})"
+    if [ "$mdhp" = "1" ] || awk -v w="$mdw" -v h="$mdh" -v r="$mdr" 'BEGIN { exit !((w+0)*(h+0) > 2073600 || r+0 > 30) }'; then
+      echo "  [INFO] Heavy display load for Screen Sharing. Run 'ghostdesk -m $id speed' for a faster monitor."
+    fi
     if [ -f "$MONITORS_DIR/m$id/runner.pid" ] && kill -0 "$(cat "$MONITORS_DIR/m$id/runner.pid" 2>/dev/null)" 2>/dev/null; then
       echo "  [OK]   Aqua session is ACTIVE"
     else
@@ -2032,7 +2226,11 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   view                                    Show the online monitor's separate viewer window (never mirrors your screen)
   peek [--open] [out.png]                 Snap a headless PNG screenshot of the monitor
   record [seconds] [--open] [out.mov]     Record a headless .mov video of the monitor (default 10s)
-  resolution [WxH|preset] [--hidpi]       View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
+  speed [--resolution WxH|preset] [--refresh 30..120]
+                                          Apply faster monitor settings (30 Hz, 1080p non-HiDPI if larger,
+                                          less visual effects, static wallpaper)
+  resolution [WxH|preset] [--hidpi] [--no-hidpi] [--refresh N]
+                                          View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
   shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
   permissions [accessibility|input|screen|all]  Open the monitor's Privacy & Security panes (TinyRecorder, gclick, capture)
@@ -2053,6 +2251,7 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
 
 Diagnostics:
   doctor                                  Verify sharing ports, SSH keys, RAM guard, display & permissions
+  perf                                    Show display load, Screen Sharing quality, top CPU processes & lag tips
   version                                 Show GhostDesk version
   help                                    Show this help message
 
@@ -2064,7 +2263,7 @@ EOF_HELP
 
 PER_MONITOR=0
 case "${1:-}" in
-  help|--help|-h|""|version|--version|-v|monitors|list|sessions|monitor|use|ui|boot-all|shutdown-all|doctor) PER_MONITOR=0 ;;
+  help|--help|-h|""|version|--version|-v|monitors|list|sessions|monitor|use|ui|boot-all|shutdown-all|doctor|perf) PER_MONITOR=0 ;;
   *) PER_MONITOR=1 ;;
 esac
 
@@ -2124,6 +2323,11 @@ case "${1:-}" in
   doctor)
     shift
     cmd_doctor "$@"
+    ;;
+
+  perf)
+    shift
+    cmd_perf "$@"
     ;;
 
   boot|desktop)
@@ -2270,13 +2474,18 @@ case "${1:-}" in
     fi
     ;;
 
+  speed|fast)
+    shift
+    cmd_speed "$@"
+    ;;
+
   resolution|res)
     shift
-    local VD_WIDTH=1920 VD_HEIGHT=1080 VD_REFRESH=60 VD_HIDPI=0
+    local VD_WIDTH=1920 VD_HEIGHT=1080 VD_REFRESH=30 VD_HIDPI=0
     if [ $# -eq 0 ]; then
       load_display_env
       echo "Monitor:             $MONITOR_ID ($MONITOR_NAME)"
-      echo "Configured Display:  ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-60}Hz (HiDPI=${VD_HIDPI:-0})"
+      echo "Configured Display:  ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-30}Hz (HiDPI=${VD_HIDPI:-0})"
       echo "Live Display:        $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'UNKNOWN')"
       echo "Presets: 1080p (1920x1080), 1440p (2560x1440), 4k (3840x2160), ultrawide (3440x1440), or WIDTHxHEIGHT"
       exit 0
@@ -2292,12 +2501,18 @@ case "${1:-}" in
     load_display_env
     NEW_HIDPI="${VD_HIDPI:-0}"
     NEW_HIDPI=$((10#$NEW_HIDPI))
-    NEW_REFRESH="${VD_REFRESH:-60}"
+    NEW_REFRESH="${VD_REFRESH:-30}"
     while [ $# -gt 0 ]; do
       case "$1" in
         --hidpi) NEW_HIDPI=1; shift ;;
         --no-hidpi) NEW_HIDPI=0; shift ;;
-        --refresh) NEW_REFRESH="$2"; shift 2 ;;
+        --refresh)
+          [ $# -ge 2 ] || { echo "Error: --refresh requires a value." >&2; exit 1; }
+          if ! [[ "$2" == <-> ]] || [ "$2" -lt 30 ] || [ "$2" -gt 120 ]; then
+            echo "Error: --refresh must be a number from 30 to 120." >&2
+            exit 1
+          fi
+          NEW_REFRESH=$((10#$2)); shift 2 ;;
         *) echo "Unknown option: $1"; exit 1 ;;
       esac
     done
@@ -2821,7 +3036,7 @@ EOF_DENV
     [ "${1:-}" = "--json" ] && JSON_MODE=1
     VD_WIDTH=1920
     VD_HEIGHT=1080
-    VD_REFRESH=60
+    VD_REFRESH=30
     VD_HIDPI=0
     load_display_env
     if [ -s "$DISPLAY_STATE" ]; then

@@ -31,12 +31,13 @@ cd ghostdesk
 
 The installer:
 
-1. Installs the shared runtime (`bin/ghostdesk`, `runner.sh`, `bin/ram_guard.py`), the web app (`ui/`) and examples under `/Users/Shared/ghostdesk/`.
-2. Compiles `src/vdisplay.m`, `src/hotkey.m` (F9 viewer toggle + cursor lock) and `src/gclick.m` (monitor click helper) when `clang` is available, installs the F9 LaunchAgent, and installs the **GhostDesk Sessions.app** wrapper.
+1. Installs the shared runtime (`bin/ghostdesk`, `runner.sh`, `bin/ghostdesk-speed`, `bin/ram_guard.py`), the web app (`ui/`) and examples under `/Users/Shared/ghostdesk/`.
+2. Compiles `src/vdisplay.m`, `src/hotkey.m` (F9 viewer toggle + cursor lock), `src/gclick.m` (monitor click helper) and `src/wallpaper.m` (static wallpaper helper) when `clang` is available, installs the F9 LaunchAgent, and installs the **GhostDesk Sessions.app** wrapper.
 3. Creates the passwordless loopback SSH tunnel key.
 4. Locks your primary home folder to `700` so isolated accounts cannot read it.
-5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`). No login password is saved by default; set one in the web app (select Monitor 1 → More info → Login password) before signing in.
-6. On updates, stops any old web app server and reloads the F9 viewer lock helper so the updated code is used. Existing monitors keep their saved password until you change or clear it in the web app.
+5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`). No login password is saved by default; set one in the web app (select Monitor 1 → More info → Login password) before signing in. New monitors start at **30 Hz** for lighter Screen Sharing.
+6. Monitor sessions apply fast visual defaults on every boot (reduced transparency/motion, no window/Dock/Space animations, solid static wallpaper; see [Troubleshooting](#troubleshooting)). For the fastest viewer updates, choose **View → Adaptive Quality** in the Screen Sharing menu bar (Full Quality is heavier).
+7. On updates, stops any old web app server and reloads the F9 viewer lock helper so the updated code is used. Existing monitors keep their saved password until you change or clear it in the web app. To apply the fast settings to an existing monitor now, run `ghostdesk -m <ID> speed`.
 
 Options: `./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name "<label>"] [--no-create] [--non-interactive]`. `--non-interactive` skips prompts and makes a random monitor password.
 
@@ -51,6 +52,8 @@ ghostdesk monitor create --resolution 1440p --profile standard --name "Whatever"
 ghostdesk -m 1 boot                    # after setting a login password in the web app
 ghostdesk monitor password 1           # shows saved password state (--clear removes it)
 ghostdesk -m 1 hide                    # invisible after sign-in
+ghostdesk -m 1 speed                   # faster monitor now: 30 Hz, 1080p if larger, no HiDPI, fewer visual effects
+ghostdesk perf                         # display load, Screen Sharing quality and top CPU processes
 ghostdesk -m 1 exec "uname -a"
 ghostdesk -m 1 click 640 360          # click inside the monitor, not on your own screen
 ghostdesk -m 1 tinyrecorder            # launch TinyRecorder inside the monitor + open its permission panes
@@ -82,7 +85,8 @@ ghostdesk monitor password <ID> [--reset [--random | --rebuild-account]]
 ghostdesk monitor repair <ID>
 ```
 
-- **Resolution presets:** `1080p` (1920×1080), `1440p` (2560×1440), `4k` (3840×2160), `ultrawide` (3440×1440), or `WxH` from 640×480 to 7680×4320.
+- **Resolution presets:** `1080p` (1920×1080), `1440p` (2560×1440), `4k` (3840×2160), `ultrawide` (3440×1440), or `WxH` from 640×480 to 7680×4320. New monitors default to **30 Hz**; change it with `resolution ... --refresh N` or `speed --refresh N`.
+- **Speed and lag:** free RAM is not the cause of viewer lag. Screen Sharing encodes/decodes pixels with the CPU, so bigger/HiDPI/high-refresh displays and desktop animations are slower. Each monitor session runs `bin/ghostdesk-speed` at boot (reduced transparency/motion, no window open/close/resize animations, calmer Dock and Spaces, Stage Manager off) and `bin/ghostdesk-wallpaper` sets a plain solid wallpaper once the virtual display is active (a custom wallpaper you pick is kept). `ghostdesk -m <ID> speed` applies the same settings live and updates the display: 30 Hz, no HiDPI, and 1920×1080 if the current display is larger; pass `--resolution 1440p` or `--refresh 60` to choose otherwise. The runner applies the visual-effect defaults and static wallpaper to existing monitors on their next boot; run `speed` to also lower refresh, HiDPI and resolution.
 - **Profiles:** `light` (idle desktop / CLI-GUI bridge), `standard` (headed browser, automation, dev server — default), `heavy` (3D client, multi-tab Playwright + builds, 4K capture).
 - **Naming:** `NAME` and `LABEL` are stored in `monitors/m<ID>/monitor.env`; `-m` / `--monitor` / `GHOSTDESK_MONITOR` accept an ID, `m<ID>`, or a name (case-insensitive). Names are trimmed to 48 characters; control characters and `< > & " ' \` $ / \` are removed and spaces are collapsed. `ghostdesk use <ID|name>` writes `default_monitor`. Legacy `--session/-s` is accepted as an alias for `--monitor`.
 - **Login password:** new monitors have **no saved login password by default**. `monitor create` gives the new `ghostdesk<ID>` account an internal random password and does not store or show it. To be able to sign in, set a password in the web app: select the monitor, open **More info → Login password**, enter your Mac login password and press **Change password**, or tick *Generate a new separate password instead* to get a random one. If you want a password at creation time from the CLI, pass `--mac-password` (hidden prompt, not saved; `login_password` holds only the marker `__MAC_LOGIN_PASSWORD__`) or `--random-password` (20-character password saved in `monitors/m<ID>/login_password`, mode `600`). `ghostdesk monitor password <ID>` shows the saved state; `--reset [--random | --rebuild-account]` resets it and `--clear` removes the saved password. GhostDesk verifies that macOS accepts a new password and tries non-destructive fallbacks if `sysadminctl` refuses the reset. If those still fail, the web app offers a **Rebuild monitor account…** button with a confirmation; rebuilding deletes and recreates the monitor's macOS account and home folder (the GhostDesk workspace is kept) and resets that account's app permissions and settings.
@@ -163,7 +167,8 @@ Target any virtual monitor with `-m <ID|name>` (default: `default_monitor`, else
 | `boot [--hide]` / `desktop` | RAM-gate (if offline), open tunnel + separate Screen Sharing viewer for the monitor's session, optional hide + session-limit wait |
 | `hide` / `view` | Hide all viewer windows / show the online monitor's separate viewer (never mirrors your screen) |
 | `peek [--open] [out.png]` / `record [secs] [--open] [out.mov]` | Headless screenshot / video capture inside the monitor |
-| `resolution [WxH\|preset] [--hidpi]` | View or hot-swap the virtual display size |
+| `speed [--resolution WxH\|preset] [--refresh 30..120]` | Apply fast settings now: 30 Hz, non-HiDPI, 1080p if larger, reduced visual effects, static wallpaper |
+| `resolution [WxH\|preset] [--hidpi\|--no-hidpi] [--refresh N]` | View or hot-swap the virtual display size and refresh rate |
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM) |
 | `open-app "<App>" [args…]` | Launch a GUI app inside the monitor |
 | `permissions [accessibility\|input\|screen\|all]` | Open the monitor's own Privacy & Security panes (for TinyRecorder, `gclick`, capture) |
@@ -175,7 +180,7 @@ Target any virtual monitor with `-m <ID|name>` (default: `default_monitor`, else
 | `clip-set "<text>"`, `clip-get` | Monitor's isolated clipboard |
 | `env {list\|set K=V\|unset K\|import <f>\|clear}` | Environment variables/API keys for monitor jobs |
 
-Global commands: `monitors`, `use`, `boot-all`, `shutdown-all`, `ui`, `doctor`, `version`, `help`.
+Global commands: `monitors`, `use`, `boot-all`, `shutdown-all`, `ui`, `doctor`, `perf`, `version`, `help`.
 
 ## Web app (dedicated local dashboard)
 
@@ -197,7 +202,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
 
 ```text
 /Users/Shared/ghostdesk/
-├── bin/ghostdesk, bin/ram_guard.py, bin/vdisplay, bin/gclick, bin/ghostdesk-hotkey (native helpers optional)
+├── bin/ghostdesk, bin/ram_guard.py, bin/ghostdesk-speed, bin/vdisplay, bin/gclick, bin/ghostdesk-hotkey, bin/ghostdesk-wallpaper (native helpers optional)
 ├── runner.sh
 ├── ui/ (session_ui_server.py, index.html, app.js, style.css, assets/)
 ├── examples/
@@ -212,7 +217,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
         └── runner.log
 ```
 
-`src/vdisplay.m` creates the `CGVirtualDisplay` inside the monitor's Aqua session (`--info` reports any number of active displays; sizes up to 7680×4320; `--serial` gives each monitor a distinct ID). `scripts/runner.sh m<ID>` is started by the per-user LaunchAgent and writes `runner.pid`, exports `GHOSTDESK_MONITOR=<ID>`, and supervises jobs/queue/preview/clipboard inside the isolated session.
+`src/vdisplay.m` creates the `CGVirtualDisplay` inside the monitor's Aqua session (`--info` reports any number of active displays; sizes up to 7680×4320; `--serial` gives each monitor a distinct ID; default refresh 30 Hz). `scripts/runner.sh m<ID>` is started by the per-user LaunchAgent and writes `runner.pid`, exports `GHOSTDESK_MONITOR=<ID>`, and supervises jobs/queue/preview/clipboard inside the isolated session. At start it runs `bin/ghostdesk-speed` (`scripts/speed.sh`) for the monitor user's fast visual defaults and schedules `bin/ghostdesk-wallpaper` (`src/wallpaper.m`, NSWorkspace, no Automation permission) once the virtual display is active; `ghostdesk -m <ID> speed` runs both live.
 
 ## Security model
 
@@ -233,6 +238,9 @@ See [SECURITY.md](SECURITY.md) for details.
 - **Change, clear or forgot a monitor's login password** — open the GhostDesk web app, select the monitor, open **More info → Login password**, and set a new one with your Mac login password or *Generate a new separate password instead*. **Clear saved password** returns it to the default "nothing" state. GhostDesk verifies the new password and shows password-free details if macOS still refuses it. If the monitor account itself is damaged, press **Rebuild monitor account…** and confirm. `ghostdesk monitor password <ID>` shows the saved state; `--reset`, `--reset --random`, `--reset --rebuild-account` and `--clear` remain available in the CLI.
 - **Your Mac password is refused in Screen Sharing** — set the password again in the web app, stop the monitor, start it again, and sign in as `ghostdesk<ID>` (not your own account name) with your Mac login password. If it still fails, run `ghostdesk monitor repair <ID>` in Terminal to re-add the Screen Sharing access group.
 - **The viewer shows your own screen or looks mirrored** — the monitor is offline or Screen Sharing was told to share the host display. Run `ghostdesk -m <ID> boot` and sign in as `ghostdesk<ID>`; if Screen Sharing asks *Share Display* or *Log In*, choose **Log In** so you get a separate window. `ghostdesk -m <ID> view` refuses to open while the monitor is offline, so it cannot fall back to a mirror.
+- **Viewer is slow or laggy even with free RAM** — free RAM is not the limit. Screen Sharing encoding/decoding and the monitor's display size, refresh rate and desktop animations use CPU/GPU. Run `ghostdesk -m <ID> speed`, then hide/show the viewer. For the current connection, choose **View → Adaptive Quality** in the Screen Sharing menu bar (Full Quality is heavier).
+ Run `ghostdesk perf` to see display load, top CPU processes and whether the speed defaults are active: high `WindowServer` means rendering, high `screensharingd` or `Screen Sharing` means encoding/decoding, high app means that app is busy.
+ If it still lags, try fewer pixels: `ghostdesk -m <ID> speed --resolution 1600x900`. New monitors start at 30 Hz with the fast session defaults, and existing monitors pick up the session defaults and static wallpaper on their next boot.
 - **F9 does nothing** — run `ghostdesk doctor` and re-run `./install.sh` to compile and install the F9 helper. If F9 controls media playback, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**. Check `/tmp/ghostdesk-hotkey.log` for helper messages.
 - **Cursor is locked to the viewer / cannot click the underlay** — this is the viewer lock. The cursor cannot move out of the viewer while it is visible. Press **F9** to hide the viewer and free the cursor; press **F9** again to show it and lock it. If the lock does not engage, grant **Accessibility** to `ghostdesk-hotkey` in System Settings → Privacy & Security → Accessibility (run `ghostdesk doctor` to check).
 - **TinyRecorder mouse buttons do not register** — TinyRecorder must run inside the monitor, not on your host desktop, and needs **Accessibility** + **Input Monitoring** inside that monitor's own user session. Run `ghostdesk -m <ID> tinyrecorder` (or `ghostdesk -m <ID> permissions`), add TinyRecorder to both lists in the monitor's System Settings, then quit and reopen TinyRecorder inside the monitor. Its keyboard hotkeys (F7/F8) can work without those grants while mouse recording cannot.
@@ -243,15 +251,16 @@ See [SECURITY.md](SECURITY.md) for details.
 ## Development & checks
 
 ```bash
-for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh; do zsh -n "$f" || exit 1; done
+for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
 python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
 node --check ui/app.js
 clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay   # macOS + CLT
 clang -O2 -fobjc-arc -framework Cocoa -framework Carbon -framework ApplicationServices src/hotkey.m -o /tmp/ghostdesk-hotkey
 clang -O2 -framework CoreGraphics -framework ApplicationServices src/gclick.m -o /tmp/gclick
+clang -O2 -fobjc-arc -framework Cocoa src/wallpaper.m -o /tmp/ghostdesk-wallpaper
 ```
 
-On Linux (CI/dev VM) the shell scripts, RAM guard, web server and CLI logic can be tested with fake `sysctl`/`vm_stat`/`ps`/`stat`/`vdisplay`/`sysadminctl` binaries in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides; macOS-only parts (LaunchAgent Aqua sessions, Screen Sharing, `CGVirtualDisplay`, F9 hotkey, monitor click helper, native app) need a real Mac.
+On Linux (CI/dev VM) the shell scripts, RAM guard, web server and CLI logic can be tested with fake `sysctl`/`vm_stat`/`ps`/`stat`/`vdisplay`/`sysadminctl` binaries in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides; macOS-only parts (LaunchAgent Aqua sessions, Screen Sharing, `CGVirtualDisplay`, F9 hotkey, monitor click helper, wallpaper helper, native app) need a real Mac.
 
 ## Docs
 

@@ -63,6 +63,12 @@ chmod 666 "$RUNNER_PID_FILE" 2>/dev/null || true
 defaults write NSGlobalDomain NSAppSleepDisabled -bool YES >/dev/null 2>&1 || true
 defaults -currentHost write com.apple.screensaver idleTime 0 >/dev/null 2>&1 || true
 
+# Faster monitor session: less transparency/motion, no window/Dock/Space
+# animations. Best-effort; the runner still works if the helper is missing.
+if [ -x "$GLOBAL_DIR/bin/ghostdesk-speed" ]; then
+  "$GLOBAL_DIR/bin/ghostdesk-speed" >> "$CTL_DIR/runner.log" 2>&1 || true
+fi
+
 sanitize_job() {
   local raw="${1:-default}"
   raw="${raw//[^a-zA-Z0-9_-]/}"
@@ -134,13 +140,13 @@ stop_vdisplay() {
 start_vdisplay() {
   local width=1920
   local height=1080
-  local refresh=60
+  local refresh=30
   local hidpi=0
   if [ -f "$DISPLAY_ENV" ]; then
     source "$DISPLAY_ENV"
     width="${VD_WIDTH:-1920}"
     height="${VD_HEIGHT:-1080}"
-    refresh="${VD_REFRESH:-60}"
+    refresh="${VD_REFRESH:-30}"
     hidpi="${VD_HIDPI:-0}"
   fi
 
@@ -157,6 +163,24 @@ start_vdisplay() {
   else
     echo "SESSION_VIRTUAL_DISPLAY (built-in macOS virtual framebuffer; ${width}x${height}${hidpi:+ HiDPI=$hidpi})" > "$DISPLAY_STATE"
   fi
+}
+
+# Apply the static wallpaper when the virtual display is ready. Retries cover the
+# short gap between starting vdisplay and the display appearing in the session.
+schedule_static_wallpaper() {
+  local wp="$GLOBAL_DIR/bin/ghostdesk-wallpaper"
+  [ -x "$wp" ] || return 0
+  (
+    for _ in {1..20}; do
+      [ -s "$DISPLAY_STATE" ] && break
+      sleep 0.25
+    done
+    "$wp" >> "$CTL_DIR/runner.log" 2>&1 || true
+    sleep 1
+    "$wp" >> "$CTL_DIR/runner.log" 2>&1 || true
+    sleep 2
+    "$wp" >> "$CTL_DIR/runner.log" 2>&1 || true
+  ) &
 }
 
 stop_job() {
@@ -352,7 +376,7 @@ process_request_file() {
     stop)           stop_job "$REQ_JOB" ;;
     stop-all)       stop_all_jobs ;;
     restart)        stop_job "$REQ_JOB"; start_job "$REQ_JOB" ;;
-    reload-display) start_vdisplay ;;
+    reload-display) start_vdisplay; schedule_static_wallpaper ;;
     open-app)       run_open_app "$REQ_ARG" ;;
     exec)           run_one_off_exec "$REQ_ARG" "$REQ_ID" ;;
     peek)           run_peek_capture "$REQ_ID" ;;
@@ -388,6 +412,7 @@ cleanup() {
 trap cleanup INT TERM
 
 start_vdisplay
+schedule_static_wallpaper
 sync_default_mirrors
 
 while true; do

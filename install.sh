@@ -161,6 +161,7 @@ fi
 
 echo "Installing shared GhostDesk runtime and RAM guard..."
 sudo cp "$REPO_DIR/scripts/runner.sh" "$GLOBAL_DIR/runner.sh"
+sudo cp "$REPO_DIR/scripts/speed.sh" "$GLOBAL_DIR/bin/ghostdesk-speed"
 sudo cp "$REPO_DIR/bin/ghostdesk" "$GLOBAL_DIR/bin/ghostdesk"
 sudo cp "$REPO_DIR/scripts/ram_guard.py" "$GLOBAL_DIR/bin/ram_guard.py"
 sudo mkdir -p "$GLOBAL_DIR/examples"
@@ -169,7 +170,7 @@ if [ -f "$REPO_DIR/examples/heartbeat_worker.py" ]; then
   sudo cp "$REPO_DIR/examples/heartbeat_worker.py" "$GLOBAL_DIR/heartbeat_worker.py"
   sudo chmod 644 "$GLOBAL_DIR/heartbeat_worker.py"
 fi
-sudo chmod 755 "$GLOBAL_DIR/runner.sh" "$GLOBAL_DIR/bin/ghostdesk" "$GLOBAL_DIR/bin/ram_guard.py"
+sudo chmod 755 "$GLOBAL_DIR/runner.sh" "$GLOBAL_DIR/bin/ghostdesk" "$GLOBAL_DIR/bin/ghostdesk-speed" "$GLOBAL_DIR/bin/ram_guard.py"
 sudo chmod -R a+rX "$GLOBAL_DIR/examples"
 
 echo "Installing GhostDesk web app..."
@@ -204,9 +205,17 @@ if command -v clang >/dev/null 2>&1 && xcrun --show-sdk-path >/dev/null 2>&1; th
   else
     echo "Note: Could not compile gclick.m; 'ghostdesk click' will not work."
   fi
+  echo "Compiling GhostDesk static wallpaper helper..."
+  if sudo clang -O2 -fobjc-arc -framework Cocoa \
+    "$REPO_DIR/src/wallpaper.m" -o "$GLOBAL_DIR/bin/ghostdesk-wallpaper" 2>/dev/null; then
+    sudo chmod 755 "$GLOBAL_DIR/bin/ghostdesk-wallpaper"
+    echo "Compiled static wallpaper helper successfully."
+  else
+    echo "Note: Could not compile wallpaper.m; monitor sessions will keep the default animated wallpaper."
+  fi
 else
   echo "Note: Xcode Command Line Tools not detected; using built-in macOS session virtual display."
-  echo "      F9 viewer lock and 'ghostdesk click' also need Xcode CLT: run 'xcode-select --install' and re-run ./install.sh."
+  echo "      F9 viewer lock, 'ghostdesk click' and the static wallpaper helper also need Xcode CLT: run 'xcode-select --install' and re-run ./install.sh."
 fi
 
 install_hotkey_agent() {
@@ -440,6 +449,7 @@ if [ ${#existing_ids[@]} -gt 0 ]; then
 fi
 echo "Installation complete!"
 echo "Next steps:"
+echo "  0. ghostdesk -m <ID> speed    Apply the faster monitor settings now (30 Hz, 1080p if larger, no HiDPI,\n                                  reduced visual effects, static wallpaper)"
 echo "  1. source ~/.zshrc"
 echo "  2. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
 if [ -f "$MONITORS_DIR/m1/monitor.env" ] && "$BIN_DIR/ghostdesk" monitor password 1 2>/dev/null | grep -q "Password: (not stored"; then
@@ -448,6 +458,7 @@ fi
 echo "  3. ghostdesk -m 1 boot        Sign in as ghostdesk1 with its login password"
 echo "  4. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "     F9 hides/shows the GhostDesk viewer and locks your cursor to it while visible."
+echo "     In the Screen Sharing viewer menu bar, choose View > Adaptive Quality for the fastest updates."
 echo "     The first time you open the viewer, macOS asks for Accessibility for ghostdesk-hotkey; turn it on in System Settings -> Privacy & Security -> Accessibility."
 echo "     For TinyRecorder inside a monitor: ghostdesk -m 1 tinyrecorder (opens Accessibility + Input Monitoring in the monitor)."
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""

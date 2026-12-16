@@ -125,7 +125,9 @@ Running monitors and pending reserve are printed only when they are not zero. `-
 | `desktop` | Alias of `boot`. |
 | `peek [--open] [out.png]` | Headless screenshot inside the monitor (default `/tmp/ghostdesk_view_<ID>.png`). |
 | `record [seconds] [--open] [out.mov]` | Headless screen recording (default 10 s). |
-| `resolution [WxH\|preset] [--hidpi]` | Show or change the virtual display size. |
+| `speed [--resolution WxH\|preset] [--refresh 30..120]` | Apply fast settings now and for future boots: 30 Hz, no HiDPI, 1920x1080 if the display is larger than 1080p, reduced transparency/motion, no window/Dock/Space animations, static wallpaper.
+ An explicit `--resolution` or `--refresh` overrides the defaults. Print `$ speed --help` for details. |
+| `resolution [WxH\|preset] [--hidpi\|--no-hidpi] [--refresh N]` | Show or change the virtual display size and refresh rate (new monitors default to 30 Hz). |
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM). |
 | `open-app "<App>" [args...]` | Open a GUI app inside the monitor. |
 | `permissions [accessibility\|input\|screen\|all]` | Open the monitor's own System Settings Privacy & Security panes (Accessibility, Input Monitoring, Screen Recording). |
@@ -162,6 +164,11 @@ ghostdesk -m "Build box" start --job dev "cd ~/workspace/app && npm run dev"
 ghostdesk -m "Build box" logs --job dev --recent
 ghostdesk -m "Build box" peek --open /tmp/build.png
 
+# Faster viewer
+ghostdesk -m 1 speed
+ghostdesk -m 1 speed --resolution 1600x900
+ghostdesk perf
+
 # Manage monitors
 ghostdesk monitor rename 2 "Release box"
 ghostdesk use "Release box"
@@ -178,6 +185,16 @@ open -a "GhostDesk Sessions"    # optional native WKWebView shell
 ```
 
 The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, Login password, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers). The dialog does not ask for a password: new monitors have no saved login password by default. *More info → Login password* is the only place to set or change a monitor's password: enter your Mac login password (used once, not saved) or tick *Generate a new separate password instead*. **Clear saved password** returns the monitor to the default "nothing" state.
+
+## Speed and lag
+
+Viewer lag is not caused by free RAM. Screen Sharing encodes the monitor's pixels on the CPU (`screensharingd`), decodes them in the Screen Sharing app, and the monitor's WindowServer renders them first; larger displays, HiDPI, high refresh rates and animated desktops add work.
+
+- New monitors default to **30 Hz** and run `bin/ghostdesk-speed` on boot for the isolated monitor user: reduced transparency and motion, no window open/close/resize animations, calmer Dock/Spaces, Stage Manager off. `bin/ghostdesk-wallpaper` sets a plain solid wallpaper once the virtual display is active (a custom wallpaper you pick in the monitor is kept).
+- For the viewer, choose **View → Adaptive Quality** in the Screen Sharing menu bar. Apple describes Adaptive Quality as the faster option; Full Quality is heavier. GhostDesk does not change this per-connection setting.
+- `ghostdesk -m <ID> speed` applies these settings live to an existing monitor: it reloads the display (30 Hz, no HiDPI, 1080p if the current display is larger), runs the speed defaults, and sets the static wallpaper. Use `--resolution 1440p` or `--refresh 60` if you want a different tradeoff.
+- `ghostdesk perf` prints load average, memory/CPU summary, the top 8 CPU processes, the App Nap state, and each monitor's configured display load (MP per frame and MP/s) plus whether the monitor session has the speed defaults. `ghostdesk doctor` also reports the display and warns when it is heavier than 1080p, HiDPI or 30 Hz.
+- If lag remains, try fewer pixels: `ghostdesk -m <ID> speed --resolution 1600x900`. Check whether the top CPU process is `WindowServer` (monitor rendering), `screensharingd`/`Screen Sharing` (encoding/decoding), or an app inside the monitor.
 
 ## Viewer hotkey and lock (F9)
 
@@ -221,6 +238,7 @@ A macro that runs in your own login session sends clicks to your own screen. To 
 
 ```bash
 ghostdesk doctor
+ghostdesk perf
 ghostdesk version
 ghostdesk -m 1 status --json
 ghostdesk monitors --json

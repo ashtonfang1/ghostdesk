@@ -91,7 +91,7 @@ int main(int argc, const char * argv[]) {
     @autoreleasepool {
         unsigned int width = 1920;
         unsigned int height = 1080;
-        double refresh = 60.0;
+        double refresh = 30.0;
         unsigned int hiDPI = 0;
         BOOL infoOnly = NO;
         NSString *name = @"GhostDesk Monitor";
@@ -130,7 +130,7 @@ int main(int argc, const char * argv[]) {
         if (height < 480) height = 480;
         if (width > 7680) width = 7680;
         if (height > 4320) height = 4320;
-        if (refresh < 30.0 || refresh > 120.0) refresh = 60.0;
+        if (refresh < 30.0 || refresh > 120.0) refresh = 30.0;
 
         Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
         Class modeCls = NSClassFromString(@"CGVirtualDisplayMode");
