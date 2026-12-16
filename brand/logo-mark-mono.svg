@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t">
+  <title id="t">GhostDesk logo, single color</title>
+  <mask id="eyes">
+    <rect width="128" height="128" fill="#fff"/>
+    <circle cx="56" cy="60" r="4.5" fill="#000"/>
+    <circle cx="72" cy="60" r="4.5" fill="#000"/>
+  </mask>
+  <g transform="translate(-12 8)" fill="#000" stroke="#000">
+    <g fill="none" stroke-width="3" stroke-linejoin="round">
+      <path transform="translate(24 -24)" opacity=".3" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+      <path transform="translate(12 -12)" opacity=".6" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+    </g>
+    <path stroke="none" mask="url(#eyes)" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+  </g>
+</svg>

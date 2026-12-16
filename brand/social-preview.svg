@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" role="img" aria-labelledby="t">
+  <title id="t">GhostDesk: Your Mac, multiplied. Give every agent its own desktop.</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#161C34"/>
+      <stop offset="1" stop-color="#0B0E17"/>
+    </linearGradient>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A9B9FF"/>
+      <stop offset="1" stop-color="#6B7DF0"/>
+    </linearGradient>
+    <mask id="eyes">
+      <rect width="128" height="128" fill="#fff"/>
+      <circle cx="56" cy="60" r="4.5" fill="#000"/>
+      <circle cx="72" cy="60" r="4.5" fill="#000"/>
+    </mask>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <circle cx="980" cy="250" r="260" fill="#8AA2FF" opacity=".08"/>
+  <svg x="800" y="70" width="340" height="340" viewBox="0 0 128 128">
+    <g transform="translate(-12 8)">
+      <g fill="none" stroke="url(#g)" stroke-width="3" stroke-linejoin="round">
+        <path transform="translate(24 -24)" opacity=".28" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+        <path transform="translate(12 -12)" opacity=".55" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+      </g>
+      <path fill="url(#g)" mask="url(#eyes)" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+    </g>
+  </svg>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Helvetica Neue', Arial, sans-serif">
+    <text x="80" y="120" font-size="34" font-weight="700" fill="#E7EAF1">Ghost<tspan font-weight="400" fill="#8AA2FF">Desk</tspan></text>
+    <text x="80" y="300" font-size="84" font-weight="700" letter-spacing="-2" fill="#E7EAF1">Your Mac,</text>
+    <text x="80" y="392" font-size="84" font-weight="700" letter-spacing="-2" fill="#8AA2FF">multiplied.</text>
+    <text x="80" y="470" font-size="34" fill="#98A1B5">Give every agent its own desktop.</text>
+    <text x="80" y="560" font-size="24" fill="#98A1B5">Local-first · macOS 12+ · Apple Silicon and Intel</text>
+  </g>
+</svg>

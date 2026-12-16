@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 940" role="img" aria-labelledby="t">
+  <title id="t">Illustrative mockup of the GhostDesk menu bar menu listing monitors with quick actions</title>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif}
+    .t{fill:#E7EAF1}.m{fill:#98A1B5}.b{font-weight:700}
+  </style>
+  <rect width="1440" height="940" fill="#10142A"/>
+  <rect width="1440" height="44" fill="#1A2033" fill-opacity=".92"/>
+  <text x="1180" y="29" font-size="14" class="m">Wi-Fi</text>
+  <rect x="1236" y="10" width="26" height="24" rx="6" fill="#8AA2FF" fill-opacity=".25"/>
+  <path transform="translate(1241 13) scale(.14)" fill="#E7EAF1" fill-rule="evenodd" d="M8 80V50A32 32 0 0 1 72 50V80A10.67 10.67 0 0 1 50.67 80A10.67 10.67 0 0 1 29.33 80A10.67 10.67 0 0 1 8 80ZM28 52a5 5 0 1 0 0 .01ZM52 52a5 5 0 1 0 0 .01Z"/>
+  <text x="1290" y="29" font-size="14" class="t">Tue 9:41</text>
+  <rect x="960" y="52" width="330" height="470" rx="12" fill="#131826" stroke="#262E45"/>
+  <text x="982" y="86" font-size="15" class="t b">GhostDesk</text>
+  <text x="1268" y="86" text-anchor="end" font-size="12" class="m">2.10 GiB safe</text>
+  <line x1="972" y1="102" x2="1278" y2="102" stroke="#262E45"/>
+  <text x="982" y="130" font-size="14" class="t">0 · Your desktop</text><text x="1268" y="130" text-anchor="end" font-size="12" class="m">Protected</text>
+  <line x1="972" y1="146" x2="1278" y2="146" stroke="#262E45"/>
+  <circle cx="990" cy="174" r="5" fill="#5FE3A1"/>
+  <text x="1004" y="179" font-size="14" class="t">1 · Build box</text><text x="1268" y="179" text-anchor="end" font-size="12" class="m">Running</text>
+  <text x="1004" y="205" font-size="13" fill="#8AA2FF">Open viewer</text><text x="1100" y="205" font-size="13" class="m">· Hide · Stop</text>
+  <circle cx="990" cy="244" r="5" fill="#98A1B5"/>
+  <text x="1004" y="249" font-size="14" class="t">2 · Scratch</text><text x="1268" y="249" text-anchor="end" font-size="12" class="m">Stopped</text>
+  <text x="1004" y="275" font-size="13" fill="#8AA2FF">Start</text>
+  <line x1="972" y1="300" x2="1278" y2="300" stroke="#262E45"/>
+  <text x="982" y="330" font-size="14" class="t">New monitor…</text><text x="1268" y="330" text-anchor="end" font-size="12" class="m">⌘N</text>
+  <text x="982" y="362" font-size="14" class="t">Open GhostDesk</text><text x="1268" y="362" text-anchor="end" font-size="12" class="m">⌘O</text>
+  <text x="982" y="394" font-size="14" class="t">Refresh</text><text x="1268" y="394" text-anchor="end" font-size="12" class="m">⌘R</text>
+  <line x1="972" y1="414" x2="1278" y2="414" stroke="#262E45"/>
+  <text x="982" y="446" font-size="14" class="t">Settings…</text><text x="1268" y="446" text-anchor="end" font-size="12" class="m">⌘,</text>
+  <text x="982" y="478" font-size="14" class="t">Quit GhostDesk</text><text x="1268" y="478" text-anchor="end" font-size="12" class="m">⌘Q</text>
+  <rect x="480" y="874" width="480" height="36" rx="18" fill="#F5B544"/>
+  <text x="720" y="898" text-anchor="middle" font-size="14" font-weight="700" fill="#1A1200">ILLUSTRATIVE MOCKUP · not a real capture</text>
+</svg>

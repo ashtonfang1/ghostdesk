@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="t">
+  <title id="t">GhostDesk app icon</title>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#222B52"/>
+      <stop offset="1" stop-color="#0B0E17"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.42" r="0.55">
+      <stop offset="0" stop-color="#8AA2FF" stop-opacity=".35"/>
+      <stop offset="1" stop-color="#8AA2FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#C4D0FF"/>
+      <stop offset="1" stop-color="#7384F5"/>
+    </linearGradient>
+    <mask id="eyes">
+      <rect width="128" height="128" fill="#fff"/>
+      <circle cx="56" cy="60" r="4.5" fill="#000"/>
+      <circle cx="72" cy="60" r="4.5" fill="#000"/>
+    </mask>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="184" fill="url(#glow)"/>
+  <rect x="101" y="101" width="822" height="822" rx="183" fill="none" stroke="#ffffff" stroke-opacity=".12" stroke-width="2"/>
+  <svg x="212" y="212" width="600" height="600" viewBox="0 0 128 128">
+    <g transform="translate(-12 8)">
+      <g fill="none" stroke="url(#g)" stroke-width="3" stroke-linejoin="round">
+        <path transform="translate(24 -24)" opacity=".28" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+        <path transform="translate(12 -12)" opacity=".55" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+      </g>
+      <path fill="url(#g)" mask="url(#eyes)" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+    </g>
+  </svg>
+</svg>

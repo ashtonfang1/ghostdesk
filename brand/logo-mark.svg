@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-labelledby="t">
+  <title id="t">GhostDesk logo: a ghost with two fading copies behind it</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#A9B9FF"/>
+      <stop offset="1" stop-color="#6B7DF0"/>
+    </linearGradient>
+    <mask id="eyes">
+      <rect width="128" height="128" fill="#fff"/>
+      <circle cx="56" cy="60" r="4.5" fill="#000"/>
+      <circle cx="72" cy="60" r="4.5" fill="#000"/>
+    </mask>
+  </defs>
+  <g transform="translate(-12 8)">
+    <g fill="none" stroke="url(#g)" stroke-width="3" stroke-linejoin="round">
+      <path transform="translate(24 -24)" opacity=".28" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+      <path transform="translate(12 -12)" opacity=".55" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+    </g>
+    <path fill="url(#g)" mask="url(#eyes)" d="M40 96V56A24 24 0 0 1 88 56V96A8 8 0 0 1 72 96A8 8 0 0 1 56 96A8 8 0 0 1 40 96Z"/>
+  </g>
+</svg>
