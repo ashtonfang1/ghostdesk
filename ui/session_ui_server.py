@@ -267,6 +267,20 @@ def summarize_cli_error(text: str) -> str:
     return lines[0] if lines else "GhostDesk could not finish that action."
 
 
+def sanitize_mac_details(out: str, secret: str = "") -> str:
+    """Make CLI output safe to show: remove the password, control characters and excess length."""
+    text = out or ""
+    if secret:
+        text = text.replace(secret, "[redacted]")
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", text)
+    lines = [line.rstrip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines)[-1500:]
+
+
+def log_ui_error(message: str) -> None:
+    print(f"[ghostdesk-ui] {message}", file=sys.stderr, flush=True)
+
+
 def mac_password_failure(out: str, empty_friendly: str):
     """Map known CLI Mac-password errors to fixed responses without raw output."""
     low = (out or "").lower()
@@ -716,8 +730,12 @@ class MonitorService:
         timeout = 20.0
         if action == "set_password":
             random_pw = bool(payload.get("random"))
+            rebuild = bool(payload.get("rebuild")) and not random_pw
             mac_password = payload.get("mac_password")
             if random_pw:
+                if payload.get("rebuild"):
+                    msg = "Use your Mac login password to rebuild the account."
+                    return 400, {"ok": False, "error": msg, "friendly": msg}
                 proc = self._run_cli_elevated(
                     ["monitor", "password", str(mid), "--reset", "--random"], timeout=240.0
                 )
@@ -728,24 +746,33 @@ class MonitorService:
                 if not isinstance(mac_password, str) or mac_password == "":
                     msg = "Enter your Mac login password, or generate a new password."
                     return 400, {"ok": False, "error": msg, "friendly": msg}
-                proc = self._run_cli_with_password(
-                    ["monitor", "password", str(mid), "--reset"], mac_password, timeout=240.0
-                )
+                args = ["monitor", "password", str(mid), "--reset"]
+                if rebuild:
+                    args.append("--rebuild-account")
+                proc = self._run_cli_with_password(args, mac_password, timeout=240.0)
             if proc is None:
                 return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 if random_pw:
                     message = out or f"ghostdesk monitor password exited with {proc.returncode}"
+                    log_ui_error(f"password reset failed for Monitor {mid}: {message.replace(chr(10), ' | ')[:600]}")
                     return 500, {"ok": False, "error": message[-1200:], "friendly": summarize_cli_error(message)}
+                details = sanitize_mac_details(out, mac_password) or f"ghostdesk monitor password exited with code {proc.returncode}."
+                action_label = "account rebuild" if rebuild else "password change"
+                log_ui_error(f"{action_label} failed for Monitor {mid}: {details.replace(chr(10), ' | ')[:800]}")
                 failure = mac_password_failure(out, "Enter your Mac login password, or generate a new password.")
                 if failure:
                     return failure
-                # Never return raw CLI/sysadminctl output on this path: it could echo the Mac password.
+                # Return only sanitized details: sysadminctl output must never include the Mac password.
+                friendly = ("GhostDesk could not rebuild the monitor account. See the details below." if rebuild
+                            else "GhostDesk could not change the password. See the details below.")
+                can_rebuild = (not rebuild) and monitor.get("user") == f"ghostdesk{mid}"
                 return 500, {
                     "ok": False,
-                    "error": "",
-                    "friendly": "GhostDesk could not change the password. Check that your Mac login password is correct and that your Mac user is an administrator, then try again.",
+                    "error": details,
+                    "friendly": friendly,
+                    "can_rebuild": can_rebuild,
                 }
             self._invalidate(mid)
             result = {
@@ -753,10 +780,15 @@ class MonitorService:
                 "message": out[-1200:],
                 "password_mode": "random" if random_pw else "mac",
             }
+            warning = sanitize_mac_details((proc.stderr or "").strip(), "" if random_pw else mac_password)
+            if warning:
+                result["warning"] = warning
             if random_pw:
                 m = re.search(r"Reset password for '[^']+' \(Monitor \d+\): (\S+)", out)
                 if m:
                     result["new_password"] = m.group(1)
+            elif "recreated the" in out.lower():
+                result["rebuilt"] = True
             return 200, result
         if action == "view":
             proc = self._run_cli(["-m", str(mid), "view"], timeout=timeout)
@@ -783,6 +815,7 @@ class MonitorService:
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:
             message = "\n".join(part for part in (err, output) if part) or f"GhostDesk CLI exited with {proc.returncode}"
+            log_ui_error(f"action {action} failed for Monitor {mid}: {message.replace(chr(10), ' | ')[:600]}")
             friendly = summarize_cli_error(message)
             if action == "boot" and "refused:" in message.lower():
                 plan_proc = self._run_cli(["monitor", "plan", "--monitor", str(mid), "--json"], timeout=15.0)
@@ -871,12 +904,15 @@ class MonitorService:
                         friendly = describe_plan_short(plan_data)
                     return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
                 if use_mac_password:
-                    # Never return raw CLI/sysadminctl output on this path: it could echo the Mac password.
+                    details = sanitize_mac_details(message, mac_password) or f"ghostdesk monitor create exited with code {proc.returncode}."
+                    log_ui_error(f"monitor creation failed: {details.replace(chr(10), ' | ')[:800]}")
+                    # Return only sanitized details: sysadminctl output must never include the Mac password.
                     return 500, {
                         "ok": False,
-                        "error": "",
-                        "friendly": "GhostDesk could not create the monitor. Check that your Mac login password is correct and that your Mac user is an administrator, then try again.",
+                        "error": details,
+                        "friendly": "GhostDesk could not create the monitor. See the details below.",
                     }
+                log_ui_error(f"monitor creation failed: {message.replace(chr(10), ' | ')[:600]}")
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
             with self._lock:
                 self._last_refresh = 0.0

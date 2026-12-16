@@ -68,6 +68,7 @@
     setMacPw: $('set-macpw'),
     setRandomPw: $('set-randompw'),
     btnPassword: $('btn-password'),
+    btnRebuild: $('btn-rebuild'),
     passwordResult: $('password-result'),
     toast: $('toast'),
     modal: $('modal-backdrop'),
@@ -591,6 +592,9 @@
       els.passwordResult.replaceChildren();
       els.btnPassword.disabled = false;
       els.btnPassword.textContent = 'Change password';
+      els.btnRebuild.hidden = true;
+      els.btnRebuild.disabled = false;
+      els.btnRebuild.textContent = 'Rebuild monitor account…';
     }
     var account = m.user || ('ghostdesk' + m.id);
     if (m.password_mode === 'mac') {
@@ -883,48 +887,60 @@
   /* ---------- Change login password (More info) ---------- */
 
   function clearPasswordResult() {
+    els.btnRebuild.hidden = true;
     if (els.passwordResult.hidden) return;
     els.passwordResult.hidden = true;
     els.passwordResult.className = 'create-result';
     els.passwordResult.replaceChildren();
   }
 
-  function showPasswordError(text, details) {
+  function showPasswordError(text, details, canRebuild) {
     els.passwordResult.hidden = false;
     els.passwordResult.className = 'create-result error';
     els.passwordResult.replaceChildren();
     els.passwordResult.append(el('strong', null, text));
-    if (details) appendDetails(els.passwordResult, 'Full message', details, false);
+    if (details) appendDetails(els.passwordResult, 'Details', details, true);
+    els.btnRebuild.hidden = !canRebuild;
   }
 
-  function changePassword() {
+  function changePassword(rebuild) {
     var m = selectedVirtual();
     if (!m || state.passwordBusy) return;
     var random = els.setRandomPw.checked;
+    if (rebuild && random) {
+      showPasswordError('Use your Mac login password to rebuild the account.', '');
+      return;
+    }
     var payload = { action: 'set_password' };
     if (random) {
       payload.random = true;
     } else {
       if (!els.setMacPw.value) {
-        showPasswordError('Enter your Mac login password, or generate a new password.');
+        showPasswordError('Enter your Mac login password, or generate a new password.', '');
         els.setMacPw.focus();
         return;
       }
       payload.mac_password = els.setMacPw.value;
+      if (rebuild) payload.rebuild = true;
     }
     var key = String(m.id);
     var mid = m.id;
     var acct = m.user || ('ghostdesk' + m.id);
     state.passwordBusy = true;
-    els.btnPassword.disabled = true;
-    els.btnPassword.textContent = 'Changing…';
     clearPasswordResult();
+    els.btnPassword.disabled = true;
+    els.btnRebuild.disabled = true;
+    els.btnPassword.textContent = rebuild ? 'Rebuilding…' : 'Changing…';
+    els.btnRebuild.textContent = 'Rebuilding…';
     apiPost('/api/monitors/' + encodeURIComponent(key) + '/action', payload)
       .then(function (data) {
         if (state.passwordForKey !== key) return;
         state.passwordBusy = false;
         els.btnPassword.disabled = false;
+        els.btnRebuild.disabled = false;
         els.btnPassword.textContent = 'Change password';
+        els.btnRebuild.textContent = 'Rebuild monitor account…';
+        els.btnRebuild.hidden = true;
         els.setMacPw.value = '';
         els.passwordResult.hidden = false;
         els.passwordResult.className = 'create-result success';
@@ -940,10 +956,15 @@
           }
         } else {
           els.passwordResult.append(el('strong', null, 'Password changed.'));
+          if (data.rebuilt) {
+            els.passwordResult.append(el('span', 'result-sub',
+              'GhostDesk rebuilt the macOS account and its home folder. That account\'s app permissions and settings were reset.'));
+          }
           els.passwordResult.append(el('span', 'result-sub',
             'Monitor ' + mid + ' (' + acct + ') now uses your Mac login password. ' +
-            'Sign in as ' + acct + ' with it. If the screen is already signed in, sign out and sign in again.'));
+            'Stop and start (or reopen) Monitor ' + mid + ', then sign in as ' + acct + ' with your Mac login password.'));
         }
+        if (data.warning) appendDetails(els.passwordResult, 'Warnings', data.warning, true);
         showToast('Password changed for Monitor ' + mid + '.', false);
         refresh();
       })
@@ -951,11 +972,31 @@
         if (state.passwordForKey !== key) return;
         state.passwordBusy = false;
         els.btnPassword.disabled = false;
+        els.btnRebuild.disabled = false;
         els.btnPassword.textContent = 'Change password';
+        els.btnRebuild.textContent = 'Rebuild monitor account…';
         var data = (err && err.data) ? err.data : {};
         var friendly = data.friendly || (err && err.message) || 'GhostDesk could not change the password. Please try again.';
-        showPasswordError(friendly, data.error || '');
+        showPasswordError(friendly, data.error || '', Boolean(data.can_rebuild));
       });
+  }
+
+  function rebuildAccount() {
+    var m = selectedVirtual();
+    if (!m || state.passwordBusy) return;
+    var acct = m.user || ('ghostdesk' + m.id);
+    if (els.setRandomPw.checked) {
+      showPasswordError('Use your Mac login password to rebuild the account.', '');
+      return;
+    }
+    if (!els.setMacPw.value) {
+      showPasswordError('Enter your Mac login password first, then rebuild the account.', '');
+      els.setMacPw.focus();
+      return;
+    }
+    var ok = window.confirm('Rebuild the macOS account "' + acct + '" for Monitor ' + m.id + '?\n\nThis stops the monitor, deletes and recreates its macOS account and home folder, and resets that account\'s app permissions and settings. Files in the GhostDesk workspace are kept. Your own Mac account and desktop are never touched.');
+    if (!ok) return;
+    changePassword(true);
   }
 
   /* ---------- Data flow ---------- */
@@ -1129,11 +1170,12 @@
     clearPasswordResult();
   });
   els.setMacPw.addEventListener('input', clearPasswordResult);
-  els.btnPassword.addEventListener('click', changePassword);
+  els.btnPassword.addEventListener('click', function () { changePassword(false); });
+  els.btnRebuild.addEventListener('click', rebuildAccount);
   els.setMacPw.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') {
       e.preventDefault();
-      changePassword();
+      changePassword(false);
     }
   });
 
