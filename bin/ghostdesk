@@ -4,6 +4,11 @@
 # Virtual monitors 1..N are isolated macOS Aqua sessions gated strictly by live RAM.
 
 GHOSTDESK_VERSION="4.0.0"
+# Fastest default display: the smallest standard HD size keeps Screen Sharing
+# encoding/decoding light. Pass --resolution to choose a bigger screen.
+FAST_VD_WIDTH=1280
+FAST_VD_HEIGHT=720
+FAST_VD_REFRESH=30
 GLOBAL_DIR="${GHOSTDESK_GLOBAL_DIR:-/Users/Shared/ghostdesk}"
 USERS_ROOT="${GHOSTDESK_USERS_ROOT:-/Users}"
 MONITORS_DIR="$GLOBAL_DIR/monitors"
@@ -110,9 +115,9 @@ load_display_env() {
   VD_HEIGHT="$(env_get "$DISPLAY_ENV" VD_HEIGHT)"
   VD_REFRESH="$(env_get "$DISPLAY_ENV" VD_REFRESH)"
   VD_HIDPI="$(env_get "$DISPLAY_ENV" VD_HIDPI)"
-  VD_WIDTH="${VD_WIDTH:-1920}"
-  VD_HEIGHT="${VD_HEIGHT:-1080}"
-  VD_REFRESH="${VD_REFRESH:-30}"
+  VD_WIDTH="${VD_WIDTH:-$FAST_VD_WIDTH}"
+  VD_HEIGHT="${VD_HEIGHT:-$FAST_VD_HEIGHT}"
+  VD_REFRESH="${VD_REFRESH:-$FAST_VD_REFRESH}"
   VD_HIDPI="${VD_HIDPI:-0}"
 }
 
@@ -347,6 +352,8 @@ list_monitor_ids() {
 parse_resolution() {
   local spec="${1:-}"
   case "$spec" in
+    720p|hd) NEW_W=1280; NEW_H=720 ;;
+    900p) NEW_W=1600; NEW_H=900 ;;
     1080p|fhd) NEW_W=1920; NEW_H=1080 ;;
     1440p|qhd|2k) NEW_W=2560; NEW_H=1440 ;;
     4k|uhd) NEW_W=3840; NEW_H=2160 ;;
@@ -1307,11 +1314,11 @@ cmd_monitor_plan() {
     "$PYTHON_BIN" "$RAM_GUARD" "${pargs[@]}"
     exit $?
   fi
-  RES_SPEC="${RES_SPEC:-1920x1080}"
+  RES_SPEC="${RES_SPEC:-${FAST_VD_WIDTH}x${FAST_VD_HEIGHT}}"
   PROFILE="${PROFILE:-standard}"
   HIDPI="${HIDPI:-0}"
   if ! parse_resolution "$RES_SPEC"; then
-    echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
+    echo "Invalid resolution '$RES_SPEC'. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
     exit 1
   fi
   case "$PROFILE" in light|standard|heavy) ;; *) echo "Invalid profile '$PROFILE'. Use light, standard, or heavy." >&2; exit 1 ;; esac
@@ -1324,7 +1331,7 @@ cmd_monitor_plan() {
 }
 
 cmd_monitor_create() {
-  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL="" PW_MODE="none"
+  local RES_SPEC="${FAST_VD_WIDTH}x${FAST_VD_HEIGHT}" PROFILE="standard" HIDPI=0 NAME_VAL="" PW_MODE="none"
   while [ $# -gt 0 ]; do
     case "$1" in
       --resolution|-r) [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }; RES_SPEC="$2"; shift 2 ;;
@@ -1342,7 +1349,7 @@ cmd_monitor_create() {
     esac
   done
   if ! parse_resolution "$RES_SPEC"; then
-    echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT (640x480 to 7680x4320)." >&2
+    echo "Invalid resolution '$RES_SPEC'. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT (640x480 to 7680x4320)." >&2
     exit 1
   fi
   case "$PROFILE" in light|standard|heavy) ;; *) echo "Invalid profile '$PROFILE'. Use light, standard, or heavy." >&2; exit 1 ;; esac
@@ -1919,7 +1926,7 @@ Usage:
   ghostdesk monitor repair <ID>               Re-apply permissions, access groups and LaunchAgent
 
 Options for plan / create:
-  --resolution <WxH|preset>   1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT (default: 1920x1080)
+  --resolution <WxH|preset>   720p (default), 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT
   --hidpi                     Use HiDPI (4x compute surfaces, higher RAM cost)
   --profile <light|standard|heavy>  Workload tier (default: standard)
   --name "<label>"            Custom name for the monitor
@@ -1938,8 +1945,18 @@ EOF_MONITOR_HELP
   esac
 }
 
+# True when the installed F9 helper is running and has Accessibility; only then
+# does it select View > Adaptive Quality automatically.
+viewer_quality_automatic() {
+  local hk="$GLOBAL_DIR/bin/ghostdesk-hotkey"
+  [ -x "$hk" ] || return 1
+  "$hk" --check >/dev/null 2>&1 || return 1
+  pgrep -f "bin/ghostdesk-hotkey" >/dev/null 2>&1 || return 1
+  return 0
+}
+
 cmd_speed() {
-  local REFRESH_ARG="30"
+  local REFRESH_ARG="$FAST_VD_REFRESH"
   local RES_SPEC=""
   local RES_EXPLICIT=0
   while [ $# -gt 0 ]; do
@@ -1957,12 +1974,13 @@ cmd_speed() {
         ;;
       -h|--help)
         echo "Usage: ghostdesk -m <ID> speed [--resolution WxH|preset] [--refresh 30..120]"
-        echo "Applies fast settings now and for future boots:"
-        echo "  - 30 Hz refresh (default)"
-        echo "  - no HiDPI; 1920x1080 when the display is larger than 1080p"
+        echo "Applies the fastest monitor settings now and for future boots:"
+        echo "  - ${FAST_VD_WIDTH}x${FAST_VD_HEIGHT} (720p) at ${FAST_VD_REFRESH} Hz; keeps a smaller display"
+        echo "  - no HiDPI"
         echo "  - reduced transparency/motion and no window/Dock/Space animations"
         echo "  - static solid-color wallpaper"
-        echo "Use --resolution or --refresh to choose a different size or rate."
+        echo "The F9 helper selects Adaptive Quality automatically when it is running and trusted."
+        echo "Use --resolution or --refresh for a bigger screen or other rate."
         exit 0
         ;;
       *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -1976,21 +1994,21 @@ cmd_speed() {
   local NEW_RES_W="" NEW_RES_H=""
   if [ -n "$RES_SPEC" ]; then
     if ! parse_resolution "$RES_SPEC"; then
-      echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
+      echo "Invalid resolution '$RES_SPEC'. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT." >&2
       exit 1
     fi
     NEW_RES_W="$NEW_W"
     NEW_RES_H="$NEW_H"
   fi
   load_display_env
-  local CUR_W="${VD_WIDTH:-1920}" CUR_H="${VD_HEIGHT:-1080}" CUR_REFRESH="${VD_REFRESH:-30}" CUR_HIDPI="${VD_HIDPI:-0}"
+  local CUR_W="${VD_WIDTH:-$FAST_VD_WIDTH}" CUR_H="${VD_HEIGHT:-$FAST_VD_HEIGHT}" CUR_REFRESH="${VD_REFRESH:-$FAST_VD_REFRESH}" CUR_HIDPI="${VD_HIDPI:-0}"
   local TARGET_W="$CUR_W" TARGET_H="$CUR_H" TARGET_HIDPI=0 TARGET_REFRESH="$REFRESH_ARG"
   if [ "$RES_EXPLICIT" -eq 1 ]; then
     TARGET_W="$NEW_RES_W"
     TARGET_H="$NEW_RES_H"
-  elif [ $((CUR_W * CUR_H)) -gt 2073600 ]; then
-    TARGET_W=1920
-    TARGET_H=1080
+  elif [ $((CUR_W * CUR_H)) -gt $((FAST_VD_WIDTH * FAST_VD_HEIGHT)) ]; then
+    TARGET_W=$FAST_VD_WIDTH
+    TARGET_H=$FAST_VD_HEIGHT
   fi
   local DISPLAY_CHANGED=0
   if [ "$TARGET_W" != "$CUR_W" ] || [ "$TARGET_H" != "$CUR_H" ] || [ "$TARGET_REFRESH" != "$CUR_REFRESH" ] || [ "$TARGET_HIDPI" != "$CUR_HIDPI" ]; then
@@ -2033,8 +2051,12 @@ EOF_DENV
   else
     echo "Monitor is offline. The fast session defaults, static wallpaper and display settings apply on next boot."
   fi
-  echo "Viewer:   For the fastest updates, choose View > Adaptive Quality in the Screen Sharing menu bar (Full Quality is heavier)."
-  echo "Tip:      If 30 Hz still lags, try 'ghostdesk -m $MONITOR_ID speed --refresh 30 --resolution 1600x900' (fewer pixels = less encoding)."
+  if viewer_quality_automatic; then
+    echo "Viewer:   Screen Sharing uses Adaptive Quality automatically when the viewer opens."
+  else
+    echo "Viewer:   Choose View > Adaptive Quality in the Screen Sharing menu bar for the fastest updates."
+  fi
+  echo "Tip:      For a bigger screen or other rate, use --resolution 1600x900 or --refresh 60."
 }
 
 cmd_perf() {
@@ -2059,7 +2081,11 @@ cmd_perf() {
   local nap=""
   nap="$(defaults read com.apple.ScreenSharing NSAppSleepDisabled 2>/dev/null || true)"
   if [ "$nap" = "1" ]; then echo "App Nap disabled: yes"; else echo "App Nap disabled: no (re-run ./install.sh)"; fi
-  echo "Quality: choose View > Adaptive Quality in the Screen Sharing menu bar for the fastest updates (Full Quality is heavier)."
+  if viewer_quality_automatic; then
+    echo "Quality: Adaptive Quality is selected automatically when the viewer opens (the fastest updates)."
+  else
+    echo "Quality: choose View > Adaptive Quality in the Screen Sharing menu bar for the fastest updates (Full Quality is heavier)."
+  fi
   local ids=($(list_monitor_ids))
   if [ ${#ids[@]} -eq 0 ]; then
     echo ""
@@ -2073,7 +2099,7 @@ cmd_perf() {
     mname="$(env_get "$sf" NAME)"; [ -z "$mname" ] && mname="Monitor $id"
     local DENV="$MONITORS_DIR/m$id/display.env"
     local dw="$(env_get "$DENV" VD_WIDTH)" dh="$(env_get "$DENV" VD_HEIGHT)" dr="$(env_get "$DENV" VD_REFRESH)" dhd="$(env_get "$DENV" VD_HIDPI)"
-    dw="${dw:-1920}"; dh="${dh:-1080}"; dr="${dr:-30}"; dhd="${dhd:-0}"
+    dw="${dw:-$FAST_VD_WIDTH}"; dh="${dh:-$FAST_VD_HEIGHT}"; dr="${dr:-$FAST_VD_REFRESH}"; dhd="${dhd:-0}"
     echo ""
     echo "-- Monitor $id ($mname) --"
     awk -v w="$dw" -v h="$dh" -v r="$dr" -v hi="$dhd" 'BEGIN { mp = w*h*(hi == 1 ? 4 : 1)/1000000; printf "Display: %dx%d @ %s Hz, HiDPI=%s (%.1f MP per frame, %.0f MP/s at %s Hz)\n", w, h, r, hi, mp, mp*r, r }'
@@ -2084,14 +2110,14 @@ cmd_perf() {
     if [ "$online" -eq 1 ]; then echo "Session: ONLINE (Aqua runner active)"; else echo "Session: offline"; fi
     local heavy=0
     [ "$dhd" = "1" ] && heavy=1
-    if awk -v w="$dw" -v h="$dh" -v r="$dr" 'BEGIN { exit !((w+0)*(h+0) > 2073600 || r+0 > 30) }'; then
+    if awk -v w="$dw" -v h="$dh" -v r="$dr" -v fw="$FAST_VD_WIDTH" -v fh="$FAST_VD_HEIGHT" 'BEGIN { exit !((w+0)*(h+0) > (fw+0)*(fh+0) || r+0 > 30) }'; then
       heavy=1
     fi
     if [ "$heavy" -eq 1 ]; then
-      echo "[WARN] Heavy display load: HiDPI, more than 1080p or more than 30 Hz makes"
-      echo "       screensharingd encode many more pixels. Run: ghostdesk -m $id speed"
+      echo "[INFO] Above the fastest default (${FAST_VD_WIDTH}x${FAST_VD_HEIGHT} @ ${FAST_VD_REFRESH} Hz, no HiDPI)."
+      echo "       screensharingd encodes more pixels. Run: ghostdesk -m $id speed"
     else
-      echo "[OK]   Display load is in the fast range."
+      echo "[OK]   Display is at the fastest default range."
     fi
     if [ "$online" -eq 1 ] && [ -x "$GLOBAL_DIR/bin/ghostdesk-speed" ]; then
       local fx="" _saved_ctl="$CTL_DIR" _saved_queue="$CMD_QUEUE_DIR"
@@ -2104,9 +2130,9 @@ cmd_perf() {
     fi
   done
   echo ""
-  echo "If lag remains: run 'ghostdesk -m <ID> speed', pick View > Adaptive Quality in the viewer,"
-  echo "and check the top CPU process above: high WindowServer = rendering, high screensharingd or"
-  echo "Screen Sharing = encoding/decoding, high app = that app is busy."
+  echo "If lag remains: run 'ghostdesk -m <ID> speed', check the F9 helper (ghostdesk doctor) so"
+  echo "Adaptive Quality is applied automatically, and check the top CPU process above: high"
+  echo "WindowServer = rendering, high screensharingd or Screen Sharing = encoding/decoding, high app = that app is busy."
 }
 
 cmd_doctor() {
@@ -2162,7 +2188,7 @@ cmd_doctor() {
   local ids=($(list_monitor_ids))
   echo "-- Virtual monitors (${#ids[@]} created) --"
   if [ ${#ids[@]} -eq 0 ]; then
-    echo "[INFO] No virtual monitors yet. Create one: ghostdesk monitor create --resolution 1080p --profile standard --name \"My Monitor\""
+    echo "[INFO] No virtual monitors yet. Create one: ghostdesk monitor create --profile standard --name \"My Monitor\""
     return 0
   fi
   local id sf muser mname
@@ -2179,10 +2205,10 @@ cmd_doctor() {
     fi
     local mdenv="$MONITORS_DIR/m$id/display.env"
     local mdw="$(env_get "$mdenv" VD_WIDTH)" mdh="$(env_get "$mdenv" VD_HEIGHT)" mdr="$(env_get "$mdenv" VD_REFRESH)" mdhp="$(env_get "$mdenv" VD_HIDPI)"
-    mdw="${mdw:-1920}"; mdh="${mdh:-1080}"; mdr="${mdr:-30}"; mdhp="${mdhp:-0}"
+    mdw="${mdw:-$FAST_VD_WIDTH}"; mdh="${mdh:-$FAST_VD_HEIGHT}"; mdr="${mdr:-$FAST_VD_REFRESH}"; mdhp="${mdhp:-0}"
     echo "  Display: ${mdw}x${mdh} @ ${mdr} Hz (HiDPI=${mdhp})"
-    if [ "$mdhp" = "1" ] || awk -v w="$mdw" -v h="$mdh" -v r="$mdr" 'BEGIN { exit !((w+0)*(h+0) > 2073600 || r+0 > 30) }'; then
-      echo "  [INFO] Heavy display load for Screen Sharing. Run 'ghostdesk -m $id speed' for a faster monitor."
+    if [ "$mdhp" = "1" ] || awk -v w="$mdw" -v h="$mdh" -v r="$mdr" -v fw="$FAST_VD_WIDTH" -v fh="$FAST_VD_HEIGHT" 'BEGIN { exit !((w+0)*(h+0) > (fw+0)*(fh+0) || r+0 > 30) }'; then
+      echo "  [INFO] Above the fastest default (${FAST_VD_WIDTH}x${FAST_VD_HEIGHT} @ ${FAST_VD_REFRESH} Hz, no HiDPI). Run 'ghostdesk -m $id speed'."
     fi
     if [ -f "$MONITORS_DIR/m$id/runner.pid" ] && kill -0 "$(cat "$MONITORS_DIR/m$id/runner.pid" 2>/dev/null)" 2>/dev/null; then
       echo "  [OK]   Aqua session is ACTIVE"
@@ -2227,10 +2253,10 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   peek [--open] [out.png]                 Snap a headless PNG screenshot of the monitor
   record [seconds] [--open] [out.mov]     Record a headless .mov video of the monitor (default 10s)
   speed [--resolution WxH|preset] [--refresh 30..120]
-                                          Apply faster monitor settings (30 Hz, 1080p non-HiDPI if larger,
-                                          less visual effects, static wallpaper)
+                                          Apply the fastest monitor settings (1280x720 @ 30 Hz or smaller,
+                                          non-HiDPI, fewer visual effects, static wallpaper)
   resolution [WxH|preset] [--hidpi] [--no-hidpi] [--refresh N]
-                                          View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
+                                          View or hot-swap virtual monitor size (720p default, 900p, 1080p, 1440p, 4k, ultrawide, WxH)
   shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
   permissions [accessibility|input|screen|all]  Open the monitor's Privacy & Security panes (TinyRecorder, gclick, capture)
@@ -2481,19 +2507,19 @@ case "${1:-}" in
 
   resolution|res)
     shift
-    local VD_WIDTH=1920 VD_HEIGHT=1080 VD_REFRESH=30 VD_HIDPI=0
+    local VD_WIDTH=$FAST_VD_WIDTH VD_HEIGHT=$FAST_VD_HEIGHT VD_REFRESH=$FAST_VD_REFRESH VD_HIDPI=0
     if [ $# -eq 0 ]; then
       load_display_env
       echo "Monitor:             $MONITOR_ID ($MONITOR_NAME)"
-      echo "Configured Display:  ${VD_WIDTH:-1920}x${VD_HEIGHT:-1080} @ ${VD_REFRESH:-30}Hz (HiDPI=${VD_HIDPI:-0})"
+      echo "Configured Display:  ${VD_WIDTH:-$FAST_VD_WIDTH}x${VD_HEIGHT:-$FAST_VD_HEIGHT} @ ${VD_REFRESH:-$FAST_VD_REFRESH}Hz (HiDPI=${VD_HIDPI:-0})"
       echo "Live Display:        $(tr -d '\n' < "$DISPLAY_STATE" 2>/dev/null || echo 'UNKNOWN')"
-      echo "Presets: 1080p (1920x1080), 1440p (2560x1440), 4k (3840x2160), ultrawide (3440x1440), or WIDTHxHEIGHT"
+      echo "Presets: 720p (1280x720, default), 900p (1600x900), 1080p (1920x1080), 1440p (2560x1440), 4k (3840x2160), ultrawide (3440x1440), or WIDTHxHEIGHT"
       exit 0
     fi
     RES_SPEC="$1"
     shift
     if ! parse_resolution "$RES_SPEC"; then
-      echo "Invalid resolution '$RES_SPEC'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
+      echo "Invalid resolution '$RES_SPEC'. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
       exit 1
     fi
     NEW_W="$NEW_W"
@@ -3034,9 +3060,9 @@ EOF_DENV
     shift 2>/dev/null || true
     JSON_MODE=0
     [ "${1:-}" = "--json" ] && JSON_MODE=1
-    VD_WIDTH=1920
-    VD_HEIGHT=1080
-    VD_REFRESH=30
+    VD_WIDTH=$FAST_VD_WIDTH
+    VD_HEIGHT=$FAST_VD_HEIGHT
+    VD_REFRESH=$FAST_VD_REFRESH
     VD_HIDPI=0
     load_display_env
     if [ -s "$DISPLAY_STATE" ]; then

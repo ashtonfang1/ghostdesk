@@ -40,7 +40,7 @@ Monitor 0 is also the first row of `ghostdesk monitors`.
 | `ghostdesk boot-all [--hide]` / `ghostdesk shutdown-all` | Apply to every virtual monitor; Monitor 0 is never touched. |
 | `ghostdesk ui [--port 4780] [--no-open]` | Start the local web app. |
 
-Resolution presets: `1080p` = 1920×1080, `1440p` = 2560×1440, `4k` = 3840×2160, `ultrawide` = 3440×1440, or `WxH` (min 640×480, max 7680×4320).
+Resolution presets: `720p` = 1280×720 (default), `900p` = 1600×900, `1080p` = 1920×1080, `1440p` = 2560×1440, `4k` = 3840×2160, `ultrawide` = 3440×1440, or `WxH` (min 640×480, max 7680×4320). New monitors default to 1280×720 at 30 Hz without HiDPI.
 
 Profiles: `light`, `standard` (default), `heavy`.
 
@@ -67,15 +67,15 @@ Sample output when the monitor fits (16.00 GiB Mac, no virtual monitors yet):
 ```text
 == GhostDesk RAM check ==
 
-Monitor 1: 1920x1080, standard profile
-  Needs:           2.75 GiB
+Monitor 1: 1280x720, standard profile
+  Needs:           2.73 GiB
   Free RAM:        13.50 GiB of 16.00 GiB
   Kept for macOS:  2.00 GiB
   Safe to use:     11.50 GiB
   Memory pressure: NORMAL
 
 OK: Monitor 1 fits. GhostDesk can create or start it now.
-  Breakdown: session 1.15 GiB + framebuffer 0.03 GiB + RFB 0.12 GiB + standard profile 1.45 GiB
+  Breakdown: session 1.15 GiB + framebuffer 0.01 GiB + RFB 0.12 GiB + standard profile 1.45 GiB
 ```
 
 When the monitor does not fit, the check exits `1` and lists smaller options that do:
@@ -95,7 +95,7 @@ Monitor 3 needs 4.51 GiB, but only 3.50 GiB is safe to use right now.
 
 What to do:
   - Pick a smaller screen or a lighter profile. Options that fit now:
-      1080p light (1.95 GiB), 1440p light (1.97 GiB), 4k light (2.04 GiB)
+      720p light (1.93 GiB), 900p light (1.94 GiB), 1080p light (1.95 GiB)
   - Turn off HiDPI to cut memory use.
 ```
 
@@ -125,9 +125,9 @@ Running monitors and pending reserve are printed only when they are not zero. `-
 | `desktop` | Alias of `boot`. |
 | `peek [--open] [out.png]` | Headless screenshot inside the monitor (default `/tmp/ghostdesk_view_<ID>.png`). |
 | `record [seconds] [--open] [out.mov]` | Headless screen recording (default 10 s). |
-| `speed [--resolution WxH\|preset] [--refresh 30..120]` | Apply fast settings now and for future boots: 30 Hz, no HiDPI, 1920x1080 if the display is larger than 1080p, reduced transparency/motion, no window/Dock/Space animations, static wallpaper.
+| `speed [--resolution WxH\|preset] [--refresh 30..120]` | Apply the fastest settings now and for future boots: 1280×720 (720p) at 30 Hz (or keep a smaller display), no HiDPI, reduced transparency/motion, no window/Dock/Space animations, static wallpaper.
  An explicit `--resolution` or `--refresh` overrides the defaults. Print `$ speed --help` for details. |
-| `resolution [WxH\|preset] [--hidpi\|--no-hidpi] [--refresh N]` | Show or change the virtual display size and refresh rate (new monitors default to 30 Hz). |
+| `resolution [WxH\|preset] [--hidpi\|--no-hidpi] [--refresh N]` | Show or change the virtual display size and refresh rate (new monitors default to 1280×720 at 30 Hz without HiDPI). |
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM). |
 | `open-app "<App>" [args...]` | Open a GUI app inside the monitor. |
 | `permissions [accessibility\|input\|screen\|all]` | Open the monitor's own System Settings Privacy & Security panes (Accessibility, Input Monitoring, Screen Recording). |
@@ -164,9 +164,10 @@ ghostdesk -m "Build box" start --job dev "cd ~/workspace/app && npm run dev"
 ghostdesk -m "Build box" logs --job dev --recent
 ghostdesk -m "Build box" peek --open /tmp/build.png
 
-# Faster viewer
+# Fastest viewer (the defaults)
 ghostdesk -m 1 speed
-ghostdesk -m 1 speed --resolution 1600x900
+ghostdesk -m 1 speed --resolution 1024x640   # even fewer pixels
+ghostdesk -m 1 speed --resolution 1600x900   # bigger screen
 ghostdesk perf
 
 # Manage monitors
@@ -190,11 +191,12 @@ The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor
 
 Viewer lag is not caused by free RAM. Screen Sharing encodes the monitor's pixels on the CPU (`screensharingd`), decodes them in the Screen Sharing app, and the monitor's WindowServer renders them first; larger displays, HiDPI, high refresh rates and animated desktops add work.
 
-- New monitors default to **30 Hz** and run `bin/ghostdesk-speed` on boot for the isolated monitor user: reduced transparency and motion, no window open/close/resize animations, calmer Dock/Spaces, Stage Manager off. `bin/ghostdesk-wallpaper` sets a plain solid wallpaper once the virtual display is active (a custom wallpaper you pick in the monitor is kept).
-- For the viewer, choose **View → Adaptive Quality** in the Screen Sharing menu bar. Apple describes Adaptive Quality as the faster option; Full Quality is heavier. GhostDesk does not change this per-connection setting.
-- `ghostdesk -m <ID> speed` applies these settings live to an existing monitor: it reloads the display (30 Hz, no HiDPI, 1080p if the current display is larger), runs the speed defaults, and sets the static wallpaper. Use `--resolution 1440p` or `--refresh 60` if you want a different tradeoff.
-- `ghostdesk perf` prints load average, memory/CPU summary, the top 8 CPU processes, the App Nap state, and each monitor's configured display load (MP per frame and MP/s) plus whether the monitor session has the speed defaults. `ghostdesk doctor` also reports the display and warns when it is heavier than 1080p, HiDPI or 30 Hz.
-- If lag remains, try fewer pixels: `ghostdesk -m <ID> speed --resolution 1600x900`. Check whether the top CPU process is `WindowServer` (monitor rendering), `screensharingd`/`Screen Sharing` (encoding/decoding), or an app inside the monitor.
+- During `./install.sh`, a monitor still on the old default display (1920×1080 at 30 or 60 Hz, no HiDPI) moves to 1280×720 automatically; custom sizes are kept.
+- New monitors default to the fastest display: **1280×720 (720p) at 30 Hz without HiDPI**. They also run `bin/ghostdesk-speed` on boot for the isolated monitor user: reduced transparency and motion, no window open/close/resize animations, calmer Dock/Spaces, Stage Manager off. `bin/ghostdesk-wallpaper` sets a plain solid wallpaper once the virtual display is active (a custom wallpaper you pick in the monitor is kept).
+- When the F9 viewer helper is running and has Accessibility, it selects **View → Adaptive Quality** automatically for each GhostDesk viewer (one connected to localhost/ghostdesk); personal Screen Sharing sessions are not changed. Apple describes Adaptive Quality as the faster option (Full Quality is heavier). If you switch to Full Quality yourself, choose **View → Adaptive Quality** again.
+- `ghostdesk -m <ID> speed` applies these settings live to an existing monitor: it reloads the display to **1280×720 at 30 Hz, no HiDPI** (it keeps a smaller display), runs the speed defaults, and sets the static wallpaper. Use `--resolution 1600x900` or `--resolution 1080p` for a bigger screen, or `--refresh 60` for a higher rate.
+- `ghostdesk perf` prints load average, memory/CPU summary, the top 8 CPU processes, the App Nap state, and each monitor's configured display load (MP per frame and MP/s) plus whether the monitor session has the speed defaults. `ghostdesk doctor` also reports the display and warns when it is larger than the fastest default (1280×720 @ 30 Hz, no HiDPI).
+- If lag remains, try fewer pixels: `ghostdesk -m <ID> speed --resolution 1024x640`. Check whether the top CPU process is `WindowServer` (monitor rendering), `screensharingd`/`Screen Sharing` (encoding/decoding), or an app inside the monitor.
 
 ## Viewer hotkey and lock (F9)
 
@@ -209,7 +211,7 @@ While the viewer is visible, the helper locks your cursor inside the viewer's co
 - Hot corners, the menu bar and the Dock are kept out of reach by a 2 px screen-edge margin.
 - Pressing **F9** to hide the viewer re-associates the mouse with the cursor and frees it.
 
-Only **F9** hides or shows the viewer. F7/F8 and other keys pass through to the monitor (TinyRecorder). The lock needs **Accessibility** permission for `ghostdesk-hotkey` (System Settings → Privacy & Security → Accessibility). `ghostdesk doctor` checks it; `/tmp/ghostdesk-hotkey.log` has helper messages. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**.
+Only **F9** hides or shows the viewer. F7/F8 and other keys pass through to the monitor (TinyRecorder). When a GhostDesk Screen Sharing viewer opens, the same helper also selects **View → Adaptive Quality** in its View menu (the fastest quality) once it has **Accessibility** permission (System Settings → Privacy & Security → Accessibility); personal Screen Sharing sessions are not changed. `ghostdesk doctor` checks it; `/tmp/ghostdesk-hotkey.log` has helper messages. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**.
 
 ## TinyRecorder inside a monitor
 

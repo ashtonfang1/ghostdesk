@@ -7,7 +7,7 @@ MONITORS_DIR="$GLOBAL_DIR/monitors"
 KEY_PATH="$HOME/.ssh/ghostdesk_tunnel"
 BIN_DIR="$HOME/.local/bin"
 
-VD_RES="1920x1080"
+VD_RES="1280x720"
 PROFILE="standard"
 HIDPI=0
 MONITOR_NAME=""
@@ -18,7 +18,7 @@ HOME_MODE_BEFORE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 700)"
 usage() {
   echo "Usage: ./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name \"<label>\"] [--non-interactive] [--no-create]"
   echo ""
-  echo "  --resolution <spec>  Initial display for Monitor 1: 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT [default: 1920x1080]"
+  echo "  --resolution <spec>  Initial display for Monitor 1: 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT [default: 1280x720]"
   echo "  --profile <tier>     Workload tier for Monitor 1: light, standard, heavy [default: standard]"
   echo "  --hidpi              Start Monitor 1 in HiDPI mode (higher RAM cost)"
   echo "  --name \"<label>\"     Name for Monitor 1 [default: Monitor 1]"
@@ -83,6 +83,8 @@ fi
 parse_res() {
   local spec="$1"
   case "$spec" in
+    720p|hd) VD_WIDTH=1280; VD_HEIGHT=720 ;;
+    900p) VD_WIDTH=1600; VD_HEIGHT=900 ;;
     1080p|fhd) VD_WIDTH=1920; VD_HEIGHT=1080 ;;
     1440p|qhd|2k) VD_WIDTH=2560; VD_HEIGHT=1440 ;;
     4k|uhd) VD_WIDTH=3840; VD_HEIGHT=2160 ;;
@@ -105,7 +107,7 @@ parse_res() {
 }
 
 if ! parse_res "$VD_RES"; then
-  echo "Error: Invalid resolution '$VD_RES' (use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT from 640x480 to 7680x4320)."
+  echo "Error: Invalid resolution '$VD_RES' (use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT from 640x480 to 7680x4320)."
   exit 1
 fi
 case "$PROFILE" in
@@ -407,7 +409,21 @@ elif [ ${#existing_ids[@]} -gt 0 ]; then
   echo "Existing virtual monitors found (${existing_ids[@]}); keeping them and repairing runtime links..."
   for mid in $existing_ids; do
     "$BIN_DIR/ghostdesk" monitor repair "$mid" 2>/dev/null || true
+    # Move monitors that still have the old default display (1920x1080 at 30 or
+    # 60 Hz, non-HiDPI) to the new fastest default. Custom sizes are kept.
+    denv="$MONITORS_DIR/m$mid/display.env"
+    if [ -f "$denv" ]; then
+      ldw="$(sed -n 's/^VD_WIDTH=//p' "$denv" | head -n 1 | tr -d '\r')"
+      ldh="$(sed -n 's/^VD_HEIGHT=//p' "$denv" | head -n 1 | tr -d '\r')"
+      ldr="$(sed -n 's/^VD_REFRESH=//p' "$denv" | head -n 1 | tr -d '\r')"
+      ldhp="$(sed -n 's/^VD_HIDPI=//p' "$denv" | head -n 1 | tr -d '\r')"
+      if [ "$ldw" = "1920" ] && [ "$ldh" = "1080" ] && [ "$ldhp" = "0" ] && { [ "$ldr" = "30" ] || [ "$ldr" = "60" ]; }; then
+        echo "Applying the fastest display default (1280x720 @ 30 Hz, no HiDPI) to Monitor $mid..."
+        "$BIN_DIR/ghostdesk" -m "$mid" speed >/dev/null 2>&1 || echo "Note: could not update Monitor $mid automatically; run 'ghostdesk -m $mid speed'."
+      fi
+    fi
   done
+  echo "Monitors with a custom size keep it. Run 'ghostdesk -m <ID> speed' to apply the fastest default (1280x720 @ 30 Hz, no HiDPI)."
 fi
 
 # ---- Best-effort migration of legacy session workspace/worker.env into Monitor 1 ----
@@ -449,7 +465,7 @@ if [ ${#existing_ids[@]} -gt 0 ]; then
 fi
 echo "Installation complete!"
 echo "Next steps:"
-echo "  0. ghostdesk -m <ID> speed    Apply the faster monitor settings now (30 Hz, 1080p if larger, no HiDPI,\n                                  reduced visual effects, static wallpaper)"
+echo "  0. ghostdesk -m <ID> speed    Apply the fastest monitor settings now (1280x720 @ 30 Hz or smaller,\n                                  no HiDPI, reduced visual effects, static wallpaper)"
 echo "  1. source ~/.zshrc"
 echo "  2. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
 if [ -f "$MONITORS_DIR/m1/monitor.env" ] && "$BIN_DIR/ghostdesk" monitor password 1 2>/dev/null | grep -q "Password: (not stored"; then
@@ -458,8 +474,8 @@ fi
 echo "  3. ghostdesk -m 1 boot        Sign in as ghostdesk1 with its login password"
 echo "  4. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "     F9 hides/shows the GhostDesk viewer and locks your cursor to it while visible."
-echo "     In the Screen Sharing viewer menu bar, choose View > Adaptive Quality for the fastest updates."
+echo "     The F9 helper selects View > Adaptive Quality in Screen Sharing automatically once it is active (check with ghostdesk doctor)."
 echo "     The first time you open the viewer, macOS asks for Accessibility for ghostdesk-hotkey; turn it on in System Settings -> Privacy & Security -> Accessibility."
 echo "     For TinyRecorder inside a monitor: ghostdesk -m 1 tinyrecorder (opens Accessibility + Input Monitoring in the monitor)."
-echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""
+echo "  5. ghostdesk monitor create --profile light --name \"Scratch\"   (defaults to 1280x720 @ 30 Hz)"
 echo "     IDs auto-increment (1, 2, 3, ... N) with no software cap; the RAM gate keeps your Mac safe."

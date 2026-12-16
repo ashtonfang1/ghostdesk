@@ -89,8 +89,9 @@ static int printActiveDisplays(void) {
 
 int main(int argc, const char * argv[]) {
     @autoreleasepool {
-        unsigned int width = 1920;
-        unsigned int height = 1080;
+        // Fastest default: 1280x720 at 30 Hz without HiDPI.
+        unsigned int width = 1280;
+        unsigned int height = 720;
         double refresh = 30.0;
         unsigned int hiDPI = 0;
         BOOL infoOnly = NO;

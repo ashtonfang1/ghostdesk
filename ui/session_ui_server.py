@@ -54,7 +54,7 @@ TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
 MAX_NAME_LEN = 48
 MAC_PW_MARKER = "__MAC_LOGIN_PASSWORD__"
 PROFILES = ("light", "standard", "heavy")
-RESOLUTION_PRESETS = ("1080p", "1440p", "4k", "ultrawide")
+RESOLUTION_PRESETS = ("720p", "900p", "1080p", "1440p", "4k", "ultrawide")
 HOST_LABEL = "Original Session — Host Console"
 HOST_STATUS = "ACTIVE (Original Session — Protected)"
 
@@ -475,8 +475,8 @@ class MonitorService:
             env = parse_env_file(env_file)
             disp = parse_env_file(env_file.parent / "display.env")
             name = clean_name(env.get("NAME") or env.get("LABEL")) or f"Monitor {mid}"
-            width = to_int(disp.get("VD_WIDTH"), 1920) or 1920
-            height = to_int(disp.get("VD_HEIGHT"), 1080) or 1080
+            width = to_int(disp.get("VD_WIDTH"), 1280) or 1280
+            height = to_int(disp.get("VD_HEIGHT"), 720) or 720
             try:
                 online = False
                 pid_file = env_file.parent / "runner.pid"
@@ -882,7 +882,7 @@ class MonitorService:
                 "user": raw.get("user") or f"ghostdesk{mid}",
                 "tunnel_port": port,
                 "profile": raw.get("profile") or "standard",
-                "resolution": raw.get("resolution") or "1920x1080",
+                "resolution": raw.get("resolution") or "1280x720",
                 "hidpi": bool(raw.get("hidpi")),
                 "online": online,
                 "default": bool(raw.get("default")),
@@ -1049,10 +1049,10 @@ class MonitorService:
 
     def run_monitor_job(self, kind: str, payload: dict) -> tuple[int, dict]:
         if kind == "plan":
-            raw_res = payload.get("resolution", "1080p")
+            raw_res = payload.get("resolution", "720p")
             resolution = clean_resolution(raw_res)
             if not resolution:
-                return 400, {"ok": False, "error": "Invalid resolution. Use 1080p, 1440p, 4k, ultrawide, or WxH."}
+                return 400, {"ok": False, "error": "Invalid resolution. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WxH."}
             profile = str(payload.get("profile") or "standard").lower()
             if profile not in PROFILES:
                 return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}
@@ -1074,10 +1074,10 @@ class MonitorService:
                 "details": plan_details_text(plan),
             }
         if kind == "create":
-            raw_res = payload.get("resolution", "1080p")
+            raw_res = payload.get("resolution", "720p")
             resolution = clean_resolution(raw_res)
             if not resolution:
-                return 400, {"ok": False, "error": "Invalid resolution. Use 1080p, 1440p, 4k, ultrawide, or WxH."}
+                return 400, {"ok": False, "error": "Invalid resolution. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WxH."}
             profile = str(payload.get("profile") or "standard").lower()
             if profile not in PROFILES:
                 return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}

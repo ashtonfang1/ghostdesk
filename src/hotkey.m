@@ -1,6 +1,8 @@
 // GhostDesk F9 viewer toggle and lock helper.
 // Runs as the host user from ~/Library/LaunchAgents/com.ghostdesk.hotkey.plist.
 // Press F9 to hide the Screen Sharing viewer; press F9 again to show it.
+// It also selects View > Adaptive Quality automatically when a Screen Sharing
+// viewer opens, so the viewer uses the fastest quality by default.
 // While the viewer is visible, the cursor is locked inside the viewer's content
 // area: the mouse is disassociated from the cursor and the event tap moves the
 // cursor itself from mouse deltas, clamped to the viewer. Hardware mouse motion
@@ -649,6 +651,228 @@ static BOOL GhostDeskGetAXFrame(AXUIElementRef element, CGRect *outFrame) {
     return ok;
 }
 
+// ---- Adaptive Quality default ----
+// Screen Sharing exposes View > Adaptive Quality for Standard connections.
+// Selecting it for each viewer keeps its encoding and decoding work low. The
+// helper uses the Accessibility permission it already needs for the cursor
+// lock and presses the menu item once per viewer process. If the item is not
+// available (for example a High Performance connection or while the viewer is
+// still connecting), it retries for a short time and leaves the viewer alone.
+
+#define kGhostDeskMaxQualitySlots 8
+typedef struct {
+    pid_t pid;
+    int attempts;
+    BOOL done;
+    BOOL visible;
+    NSTimeInterval nextAttempt;
+} GhostDeskQualitySlot;
+static GhostDeskQualitySlot gQualitySlots[kGhostDeskMaxQualitySlots];
+static BOOL gQualityInFlight = NO;
+
+static BOOL GhostDeskAXItemEnabled(AXUIElementRef item) {
+    CFTypeRef value = NULL;
+    BOOL enabled = YES;
+    if (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute, &value) == kAXErrorSuccess && value != NULL) {
+        if (CFGetTypeID(value) == CFBooleanGetTypeID()) {
+            enabled = CFBooleanGetValue((CFBooleanRef)value);
+        }
+        CFRelease(value);
+    }
+    return enabled;
+}
+
+static BOOL GhostDeskAXItemMarked(AXUIElementRef item) {
+    CFTypeRef value = NULL;
+    BOOL marked = NO;
+    if (AXUIElementCopyAttributeValue(item, kAXMenuItemMarkCharAttribute, &value) == kAXErrorSuccess && value != NULL) {
+        if (CFGetTypeID(value) == CFStringGetTypeID()) {
+            marked = CFStringGetLength((CFStringRef)value) > 0;
+        }
+        CFRelease(value);
+    }
+    return marked;
+}
+
+// True only for Screen Sharing windows that belong to a GhostDesk monitor viewer
+// (the loopback connection shows "localhost" or "ghostdesk"). Personal Screen
+// Sharing sessions to other Macs are left unchanged.
+static BOOL GhostDeskIsGhostDeskViewer(AXUIElementRef appEl) {
+    CFTypeRef windowsValue = NULL;
+    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &windowsValue) != kAXErrorSuccess || windowsValue == NULL) return NO;
+    BOOL match = NO;
+    NSArray *windows = (__bridge NSArray *)windowsValue;
+    for (id winObj in windows) {
+        AXUIElementRef win = (__bridge AXUIElementRef)winObj;
+        const CFStringRef attrs[] = { kAXTitleAttribute, kAXDocumentAttribute, kAXDescriptionAttribute };
+        for (int i = 0; i < 3 && !match; i++) {
+            CFTypeRef value = NULL;
+            if (AXUIElementCopyAttributeValue(win, attrs[i], &value) == kAXErrorSuccess && value != NULL) {
+                if (CFGetTypeID(value) == CFStringGetTypeID()) {
+                    NSString *text = [(__bridge NSString *)value lowercaseString];
+                    if ([text rangeOfString:@"localhost"].location != NSNotFound ||
+                        [text rangeOfString:@"ghostdesk"].location != NSNotFound) {
+                        match = YES;
+                    }
+                }
+                CFRelease(value);
+            }
+        }
+        if (match) break;
+    }
+    CFRelease(windowsValue);
+    return match;
+}
+
+// Returns 1 when Adaptive Quality is active, 0 when the item is not available
+// or not enabled yet (or this is not a GhostDesk viewer), and -1 when
+// Accessibility is unavailable.
+static int GhostDeskApplyAdaptiveQuality(pid_t pid) {
+    if (pid <= 0 || !AXIsProcessTrusted()) return -1;
+    AXUIElementRef appEl = AXUIElementCreateApplication(pid);
+    if (appEl == NULL) return -1;
+    AXUIElementSetMessagingTimeout(appEl, 0.5f);
+    if (!GhostDeskIsGhostDeskViewer(appEl)) {
+        CFRelease(appEl);
+        return 0;
+    }
+    int result = 0;
+    BOOL found = NO;
+    CFTypeRef menuBarValue = NULL;
+    if (AXUIElementCopyAttributeValue(appEl, kAXMenuBarAttribute, &menuBarValue) != kAXErrorSuccess || menuBarValue == NULL) {
+        CFRelease(appEl);
+        return 0;
+    }
+    CFTypeRef barChildrenValue = NULL;
+    if (AXUIElementCopyAttributeValue((AXUIElementRef)menuBarValue, kAXChildrenAttribute, &barChildrenValue) == kAXErrorSuccess && barChildrenValue != NULL) {
+        NSArray *barItems = (__bridge NSArray *)barChildrenValue;
+        // First check the View menu; then scan every menu bar menu in case
+        // the app's menu layout differs. The item title is matched in English.
+        for (int pass = 0; pass < 2 && !found; pass++) {
+            for (id barItemObj in barItems) {
+                AXUIElementRef barItem = (__bridge AXUIElementRef)barItemObj;
+                NSString *barTitle = nil;
+                CFTypeRef barTitleValue = NULL;
+                if (AXUIElementCopyAttributeValue(barItem, kAXTitleAttribute, &barTitleValue) == kAXErrorSuccess && barTitleValue != NULL) {
+                    if (CFGetTypeID(barTitleValue) == CFStringGetTypeID()) {
+                        barTitle = (__bridge NSString *)barTitleValue;
+                    }
+                }
+                BOOL isView = (barTitle != nil && [barTitle caseInsensitiveCompare:@"View"] == NSOrderedSame);
+                if (barTitleValue != NULL) CFRelease(barTitleValue);
+                if (pass == 0 && !isView) continue;
+                CFTypeRef menusValue = NULL;
+                if (AXUIElementCopyAttributeValue(barItem, kAXChildrenAttribute, &menusValue) != kAXErrorSuccess || menusValue == NULL) continue;
+                NSArray *menus = (__bridge NSArray *)menusValue;
+                for (id menuObj in menus) {
+                    AXUIElementRef menuEl = (__bridge AXUIElementRef)menuObj;
+                    CFTypeRef itemsValue = NULL;
+                    if (AXUIElementCopyAttributeValue(menuEl, kAXChildrenAttribute, &itemsValue) != kAXErrorSuccess || itemsValue == NULL) continue;
+                    NSArray *menuItems = (__bridge NSArray *)itemsValue;
+                    for (id itemObj in menuItems) {
+                        AXUIElementRef item = (__bridge AXUIElementRef)itemObj;
+                        CFTypeRef titleValue = NULL;
+                        AXError titleErr = AXUIElementCopyAttributeValue(item, kAXTitleAttribute, &titleValue);
+                        if (titleErr != kAXErrorSuccess || titleValue == NULL) {
+                            if (titleValue != NULL) CFRelease(titleValue);
+                            continue;
+                        }
+                        BOOL isAdaptive = NO;
+                        if (CFGetTypeID(titleValue) == CFStringGetTypeID()) {
+                            NSString *title = [(__bridge NSString *)titleValue lowercaseString];
+                            isAdaptive = [title hasPrefix:@"adaptive quality"];
+                        }
+                        CFRelease(titleValue);
+                        if (!isAdaptive) continue;
+                        found = YES;
+                        if (GhostDeskAXItemMarked(item)) {
+                            result = 1;
+                        } else if (GhostDeskAXItemEnabled(item)) {
+                            if (AXUIElementPerformAction(item, kAXPressAction) == kAXErrorSuccess) {
+                                result = 1;
+                            }
+                        }
+                        break;
+                    }
+                    CFRelease(itemsValue);
+                    if (found) break;
+                }
+                CFRelease(menusValue);
+                if (found) break;
+            }
+        }
+        CFRelease(barChildrenValue);
+    }
+    CFRelease(menuBarValue);
+    CFRelease(appEl);
+    return result;
+}
+
+static void GhostDeskEnsureAdaptiveQuality(pid_t pid, BOOL visible) {
+    if (pid <= 0 || gQualityInFlight || !AXIsProcessTrusted()) return;
+    NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
+    GhostDeskQualitySlot *slot = NULL;
+    GhostDeskQualitySlot *freeSlot = NULL;
+    for (int i = 0; i < kGhostDeskMaxQualitySlots; i++) {
+        if (gQualitySlots[i].pid == pid) {
+            slot = &gQualitySlots[i];
+            break;
+        }
+        if (freeSlot == NULL && gQualitySlots[i].pid == 0) freeSlot = &gQualitySlots[i];
+    }
+    if (slot == NULL) {
+        if (freeSlot == NULL) {
+            for (int i = 0; i < kGhostDeskMaxQualitySlots; i++) {
+                if (gQualitySlots[i].done) {
+                    freeSlot = &gQualitySlots[i];
+                    break;
+                }
+            }
+        }
+        if (freeSlot == NULL) freeSlot = &gQualitySlots[0];
+        memset(freeSlot, 0, sizeof(*freeSlot));
+        freeSlot->pid = pid;
+        freeSlot->visible = visible;
+        freeSlot->nextAttempt = now + 0.5;
+        slot = freeSlot;
+    } else if (visible && !slot->visible && !slot->done) {
+        // Viewer was hidden and is visible again: try again right away.
+        slot->attempts = 0;
+        slot->nextAttempt = now + 0.5;
+        slot->visible = YES;
+    } else {
+        slot->visible = visible;
+    }
+    if (slot->done || now < slot->nextAttempt) return;
+    if (slot->attempts >= 200) {
+        slot->done = YES;
+        return;
+    }
+    slot->attempts++;
+    // Retry quickly while the window connects, then slowly. Hidden viewers try
+    // once a minute after the first minute so a later F9 show retries at once.
+    NSTimeInterval delay = (slot->attempts <= 15) ? 1.0 : 3.0;
+    if (!visible && slot->attempts > 40) delay = 60.0;
+    slot->nextAttempt = now + delay;
+    gQualityInFlight = YES;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        @autoreleasepool {
+            int r = GhostDeskApplyAdaptiveQuality(pid);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                gQualityInFlight = NO;
+                for (int i = 0; i < kGhostDeskMaxQualitySlots; i++) {
+                    if (gQualitySlots[i].pid != pid) continue;
+                    if (r == 1) {
+                        gQualitySlots[i].done = YES;
+                        NSLog(@"GhostDesk F9: Adaptive Quality active in Screen Sharing (pid %d).", (int)pid);
+                    }
+                    break;
+                }
+            });
+        }
+    });
+}
+
 static void GhostDeskAddChromeRect(GhostDeskChromeInfo *info, CGRect rect) {
     if (info == NULL || info->count >= 8) return;
     if (rect.size.width <= 0 || rect.size.height <= 0) return;
@@ -809,6 +1033,9 @@ static void GhostDeskApplyLock(BOOL locked, CGRect lockRect, BOOL fullScreen) {
 static void GhostDeskUpdateLock(void) {
     if (gHidingViewer) return;
     NSArray<NSRunningApplication *> *apps = GhostDeskScreenSharingApps();
+    for (NSRunningApplication *app in apps) {
+        GhostDeskEnsureAdaptiveQuality(app.processIdentifier, !app.hidden);
+    }
     BOOL anyVisible = NO;
     for (NSRunningApplication *app in apps) {
         if (!app.hidden) {

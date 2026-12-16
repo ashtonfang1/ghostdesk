@@ -47,6 +47,9 @@ PROFILES = {"light": 0.65, "standard": 1.45, "heavy": 2.75}
 RESERVE_GIB = 2.00
 DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 PRESETS = {
+    "720p": (1280, 720),
+    "hd": (1280, 720),
+    "900p": (1600, 900),
     "1080p": (1920, 1080),
     "fhd": (1920, 1080),
     "1440p": (2560, 1440),
@@ -94,7 +97,7 @@ def parse_resolution(spec: str) -> tuple[int, int]:
     m = re.fullmatch(r"(\d+)x(\d+)", key)
     if not m:
         raise ValueError(
-            f"Invalid resolution '{spec}'. Use 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
+            f"Invalid resolution '{spec}'. Use 720p, 900p, 1080p, 1440p, 4k, ultrawide, or WIDTHxHEIGHT."
         )
     w, h = int(m.group(1)), int(m.group(2))
     if w < MIN_W or h < MIN_H or w > MAX_W or h > MAX_H:
@@ -633,12 +636,12 @@ def read_monitor_record(mdir: Path, mid: int, rss_map: dict[int, int]) -> dict:
     profile = (env.get("PROFILE") or "standard").strip().lower()
     if profile not in PROFILES:
         profile = "standard"
-    width = to_int(disp.get("VD_WIDTH"), 1920)
-    height = to_int(disp.get("VD_HEIGHT"), 1080)
+    width = to_int(disp.get("VD_WIDTH"), 1280)
+    height = to_int(disp.get("VD_HEIGHT"), 720)
     if width < MIN_W:
-        width = 1920
+        width = 1280
     if height < MIN_H:
-        height = 1080
+        height = 720
     hidpi = truthy(disp.get("VD_HIDPI", "0"))
     budget = compute_budget(width, height, hidpi, profile)
     online = runner_online(mdir, user, mid)
@@ -882,12 +885,18 @@ def print_monitor_human(m: dict) -> None:
 
 
 PLAN_PRESET_OPTIONS = (
+    ("720p", "light"),
+    ("900p", "light"),
     ("1080p", "light"),
     ("1440p", "light"),
     ("4k", "light"),
+    ("720p", "standard"),
+    ("900p", "standard"),
     ("1080p", "standard"),
     ("1440p", "standard"),
     ("4k", "standard"),
+    ("720p", "heavy"),
+    ("900p", "heavy"),
     ("1080p", "heavy"),
     ("4k", "heavy"),
 )
@@ -1017,7 +1026,7 @@ def main(argv: list[str] | None = None) -> int:
     add_common(p_mon)
 
     p_plan = sub.add_parser("plan", help="Pre-flight RAM calculation and strict gate")
-    p_plan.add_argument("--resolution", "-r", default=None, help="WxH or preset (1080p, 1440p, 4k, ultrawide)")
+    p_plan.add_argument("--resolution", "-r", default=None, help="WxH or preset (720p, 900p, 1080p, 1440p, 4k, ultrawide)")
     p_plan.add_argument("--hidpi", action="store_true", help="Use HiDPI (4x compute surfaces)")
     p_plan.add_argument("--profile", default=None, choices=sorted(PROFILES.keys()))
     p_plan.add_argument("--next-id", type=int, default=None, help="Monitor ID to plan for")
@@ -1080,7 +1089,7 @@ def main(argv: list[str] | None = None) -> int:
             plan = build_plan(global_dir, width, height, hidpi, profile, mid,
                               exclude_pending_id=mid)
         else:
-            spec = args.resolution or "1920x1080"
+            spec = args.resolution or "1280x720"
             try:
                 width, height = parse_resolution(spec)
             except ValueError as exc:

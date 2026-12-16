@@ -138,14 +138,15 @@ stop_vdisplay() {
 }
 
 start_vdisplay() {
-  local width=1920
-  local height=1080
+  # Fastest default: 1280x720 at 30 Hz without HiDPI.
+  local width=1280
+  local height=720
   local refresh=30
   local hidpi=0
   if [ -f "$DISPLAY_ENV" ]; then
     source "$DISPLAY_ENV"
-    width="${VD_WIDTH:-1920}"
-    height="${VD_HEIGHT:-1080}"
+    width="${VD_WIDTH:-1280}"
+    height="${VD_HEIGHT:-720}"
     refresh="${VD_REFRESH:-30}"
     hidpi="${VD_HIDPI:-0}"
   fi
