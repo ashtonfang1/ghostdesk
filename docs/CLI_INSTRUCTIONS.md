@@ -183,14 +183,14 @@ The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor
 
 `./install.sh` compiles `src/hotkey.m` and installs the host LaunchAgent `com.ghostdesk.hotkey`. Press **F9** to hide the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. It hides only the viewer window; monitor macros and processes keep running. If no viewer is open, F9 runs `ghostdesk view` for the default monitor, which opens only when that monitor is online.
 
-While the viewer is visible, the helper locks your cursor inside the viewer window:
+While the viewer is visible, the helper locks your cursor inside the viewer's content area:
 
-- Moving the cursor outside the viewer is clamped back inside it.
-- Clicks, drags and scrolls outside the viewer (the underlay/desktop) are dropped.
-- The viewer's title bar, close/minimize/zoom buttons and toolbar are blocked.
+- The mouse is disassociated from the cursor while locked: hardware mouse motion moves the cursor only inside the viewer, so moving the mouse cannot take the cursor out of the viewer.
+- The viewer's title bar, close/minimize/zoom buttons and toolbar are outside the lock area; clicks, drags and scrolls there or on the underlay/desktop are dropped.
 - Hide/close/minimize/quit shortcuts are blocked: Cmd+H/Q/W/M, Cmd+Space, Cmd+Option+D/Esc/X, Ctrl+arrows, F3, F4 and F11. Cmd+Tab, Cmd+` and Cmd+Ctrl+F still pass through so you can switch apps/windows inside the monitor and toggle full screen; the helper keeps the viewer in front.
 - Trackpad Space, Mission Control, App Exposé, Show Desktop and Launchpad swipes are blocked.
 - Hot corners, the menu bar and the Dock are kept out of reach by a 2 px screen-edge margin.
+- Pressing **F9** to hide the viewer re-associates the mouse with the cursor and frees it.
 
 Only **F9** hides or shows the viewer. F7/F8 and other keys pass through to the monitor (TinyRecorder). The lock needs **Accessibility** permission for `ghostdesk-hotkey` (System Settings → Privacy & Security → Accessibility). `ghostdesk doctor` checks it; `/tmp/ghostdesk-hotkey.log` has helper messages. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**.
 
