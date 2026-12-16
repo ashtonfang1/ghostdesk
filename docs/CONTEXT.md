@@ -1,4 +1,4 @@
-# GhostDesk Architecture & Context (v4.0.0)
+# GhostDesk Architecture & Context (v4.1.0)
 
 GhostDesk turns one Mac into a manager for an unbounded set of isolated virtual monitors, bounded only by live RAM. This document explains the model, the isolation mechanics, the RAM telemetry and gate, and the web app.
 

@@ -251,7 +251,7 @@ See [SECURITY.md](SECURITY.md) for details.
 ## Development & checks
 
 ```bash
-for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
+for f in bin/ghostdesk install.sh uninstall.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
 python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
 node --check ui/app.js
 clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay   # macOS + CLT

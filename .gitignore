@@ -18,3 +18,23 @@ vdisplay
 *.mp4
 node_modules/
 .sessions/
+
+# Build output
+public/
+dist/
+.build/
+app/.build/
+.swiftpm/
+*.xcarchive
+*.dmg
+
+# Signing and notarization material must never be committed
+*.p12
+*.p8
+*.cer
+*.mobileprovision
+*.keychain
+*.keychain-db
+AuthKey_*.p8
+notary-*.json
+.ghostdesk_ui_token_*
