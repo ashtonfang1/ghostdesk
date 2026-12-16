@@ -128,6 +128,8 @@ Running monitors and pending reserve are printed only when they are not zero. `-
 | `resolution [WxH\|preset] [--hidpi]` | Show or change the virtual display size. |
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM). |
 | `open-app "<App>" [args...]` | Open a GUI app inside the monitor. |
+| `permissions [accessibility\|input\|screen\|all]` | Open the monitor's own System Settings Privacy & Security panes (Accessibility, Input Monitoring, Screen Recording). |
+| `tinyrecorder [App Name]` | Launch TinyRecorder inside the monitor and open its Accessibility + Input Monitoring panes. |
 | `exec "<cmd>"` | Run a synchronous command inside the monitor (≤10 min). |
 | `click [x y] [--button left\|right\|middle] [--double] [--count N] [--delay ms]` | Click inside the monitor's own screen. With no `x y`, clicks at the monitor's current cursor. Use this (or run the macro inside the monitor) instead of a host-level click macro. |
 | `set-cmd [--job <name>] "<cmd>"` | Set the default workload command or a named job. |
@@ -177,13 +179,38 @@ open -a "GhostDesk Sessions"    # optional native WKWebView shell
 
 The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, Login password, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers). The dialog does not ask for a password: new monitors have no saved login password by default. *More info → Login password* is the only place to set or change a monitor's password: enter your Mac login password (used once, not saved) or tick *Generate a new separate password instead*. **Clear saved password** returns the monitor to the default "nothing" state.
 
-## Viewer hotkey (F9)
+## Viewer hotkey and lock (F9)
 
-`./install.sh` compiles `src/hotkey.m` and installs the host LaunchAgent `com.ghostdesk.hotkey`. Press **F9** to hide the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. It hides only the viewer window; monitor macros and processes keep running. If no viewer is open, F9 runs `ghostdesk view` for the default monitor, which opens only when that monitor is online. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**. Check `ghostdesk doctor` or `/tmp/ghostdesk-hotkey.log` if F9 does not respond.
+`./install.sh` compiles `src/hotkey.m` and installs the host LaunchAgent `com.ghostdesk.hotkey`. Press **F9** to hide the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. It hides only the viewer window; monitor macros and processes keep running. If no viewer is open, F9 runs `ghostdesk view` for the default monitor, which opens only when that monitor is online.
+
+While the viewer is visible, the helper locks your cursor inside the viewer window:
+
+- Moving the cursor outside the viewer is clamped back inside it.
+- Clicks, drags and scrolls outside the viewer (the underlay/desktop) are dropped.
+- The viewer's title bar, close/minimize/zoom buttons and toolbar are blocked.
+- Hide/close/minimize/quit shortcuts are blocked: Cmd+H/Q/W/M, Cmd+Space, Cmd+Option+D/Esc/X, Ctrl+arrows, F3, F4 and F11. Cmd+Tab, Cmd+` and Cmd+Ctrl+F still pass through so you can switch apps/windows inside the monitor and toggle full screen; the helper keeps the viewer in front.
+- Trackpad Space, Mission Control, App Exposé, Show Desktop and Launchpad swipes are blocked.
+- Hot corners, the menu bar and the Dock are kept out of reach by a 2 px screen-edge margin.
+
+Only **F9** hides or shows the viewer. F7/F8 and other keys pass through to the monitor (TinyRecorder). The lock needs **Accessibility** permission for `ghostdesk-hotkey` (System Settings → Privacy & Security → Accessibility). `ghostdesk doctor` checks it; `/tmp/ghostdesk-hotkey.log` has helper messages. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**.
+
+## TinyRecorder inside a monitor
+
+TinyRecorder must run inside the monitor's own Aqua session, not on your host desktop. Its keyboard hotkeys can work without permissions while mouse recording cannot, because recording uses an event tap that needs **Input Monitoring** and playback needs **Accessibility**.
+
+```bash
+ghostdesk -m <ID> tinyrecorder            # launches TinyRecorder + opens Accessibility and Input Monitoring in the monitor
+# or, if the app has a different name:
+ghostdesk -m <ID> tinyrecorder "TinyTask"
+ghostdesk -m <ID> permissions             # open Accessibility, Input Monitoring and Screen Recording in the monitor
+ghostdesk -m <ID> permissions input       # open only Input Monitoring
+```
+
+In the monitor's System Settings, add TinyRecorder to **Privacy & Security → Accessibility** and **Privacy & Security → Input Monitoring**, turn both switches on, then quit and reopen TinyRecorder inside the monitor. Install it in `/Applications` (or the monitor user's `~/Applications`) so the monitor account can open it. TinyRecorder's defaults are F6 record/stop, F7 stop everything and F8 play; remap them in TinyRecorder → Preferences → Hotkeys. **F9** is the GhostDesk viewer hide/show key. TinyRecorder hides its own window during playback by default (*Hide during playback* in its settings); turn that off if you want its window to stay visible.
 
 ## Macro clicks
 
-A macro that runs in your own login session sends clicks to your own screen. To click inside a GhostDesk monitor, run the macro inside that monitor (`ghostdesk -m <ID> exec "..."`) or call `ghostdesk -m <ID> click X Y`. The first click may need Post Event/Accessibility permission for `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> exec "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"`).
+A macro that runs in your own login session sends clicks to your own screen. To click inside a GhostDesk monitor, run the macro inside that monitor (`ghostdesk -m <ID> exec "..."`) or call `ghostdesk -m <ID> click X Y`. The first click may need Post Event/Accessibility permission for `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> permissions accessibility`).
 
 ## Exit codes
 

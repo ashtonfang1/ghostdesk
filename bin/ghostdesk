@@ -573,6 +573,21 @@ enqueue_request() {
   mv -f "$tmp_req" "$final_req"
 }
 
+# Open a System Settings URL inside the monitor's own Aqua session.
+open_monitor_url() {
+  local url="$1"
+  local req_id="$(date +%s)_$$_$RANDOM"
+  local out_file="$CTL_DIR/exec_${req_id}.out"
+  local done_file="$CTL_DIR/exec_${req_id}.done"
+  rm -f "$done_file" "$out_file" 2>/dev/null || true
+  enqueue_request "exec" "default" "open '$url'" "$req_id"
+  for _ in {1..80}; do
+    [ -f "$done_file" ] && break
+    sleep 0.1
+  done
+  rm -f "$out_file" "$done_file" 2>/dev/null || true
+}
+
 wait_for_job_state() {
   local jname="$(sanitize_job "$1")"
   local target="$2"
@@ -619,7 +634,7 @@ hide_viewer_window() {
     if run_osascript 10 -e 'tell application "System Events" to set visible of process "Screen Sharing" to false' >/dev/null 2>&1; then
       echo "Separate monitor viewer is now HIDDEN (zero windows on your desktop; isolated monitor keeps rendering)."
     else
-      echo "Could not hide the viewer automatically. Allow your terminal to control System Events in System Settings -> Privacy & Security -> Automation, or press Cmd+H on the Screen Sharing window."
+      echo "Could not hide the viewer automatically. Allow your terminal to control System Events in System Settings -> Privacy & Security -> Automation, or press F9."
       return 1
     fi
   else
@@ -1922,12 +1937,17 @@ cmd_doctor() {
   fi
   if [ -x "$GLOBAL_DIR/bin/ghostdesk-hotkey" ]; then
     if pgrep -f "bin/ghostdesk-hotkey" >/dev/null 2>&1; then
-      echo "[OK]   F9 viewer toggle helper is running"
+      echo "[OK]   F9 viewer lock helper is running"
     else
-      echo "[WARN] F9 viewer toggle helper is not running (re-run ./install.sh or launchctl kickstart -k gui/$(id -u)/com.ghostdesk.hotkey)"
+      echo "[WARN] F9 viewer lock helper is not running (re-run ./install.sh or launchctl kickstart -k gui/$(id -u)/com.ghostdesk.hotkey)"
+    fi
+    if "$GLOBAL_DIR/bin/ghostdesk-hotkey" --check >/dev/null 2>&1; then
+      echo "[OK]   F9 viewer lock helper has Accessibility permission"
+    else
+      echo "[WARN] F9 viewer lock helper needs Accessibility permission (System Settings -> Privacy & Security -> Accessibility -> enable ghostdesk-hotkey)"
     fi
   else
-    echo "[INFO] F9 viewer toggle helper not compiled (re-run ./install.sh with Xcode CLT)"
+    echo "[INFO] F9 viewer lock helper not compiled (re-run ./install.sh with Xcode CLT)"
   fi
   if [ -x "$GLOBAL_DIR/bin/gclick" ]; then
     echo "[OK]   Monitor click helper compiled ($GLOBAL_DIR/bin/gclick)"
@@ -2015,6 +2035,8 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   resolution [WxH|preset] [--hidpi]       View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
   shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
+  permissions [accessibility|input|screen|all]  Open the monitor's Privacy & Security panes (TinyRecorder, gclick, capture)
+  tinyrecorder [App Name]                 Launch TinyRecorder inside the monitor and open its permission panes
   exec "<command>"                        Run a synchronous shell/GUI command inside the monitor (up to 10 min)
   click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]
                                           Click inside the monitor's own screen (default: current cursor)
@@ -2146,6 +2168,7 @@ case "${1:-}" in
       sleep 0.5
       hide_viewer_window
     else
+      echo "Tip: Press F9 to hide/show the viewer. While visible, your cursor is locked to it."
       echo "Tip: Run 'ghostdesk -m $MONITOR_ID hide' after sign-in for completely invisible zero-window operation."
     fi
     ;;
@@ -2161,6 +2184,7 @@ case "${1:-}" in
     open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
     run_osascript 4 -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
     echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER') in its own window."
+    echo "F9 hides/shows the viewer. While visible, your cursor is locked to the viewer."
     ;;
 
   hide)
@@ -2291,6 +2315,61 @@ EOF_DENV
     else
       echo "Saved monitor $MONITOR_ID display ${NEW_W}x${NEW_H}@${NEW_REFRESH}Hz (HiDPI=$NEW_HIDPI) for next boot."
     fi
+    ;;
+
+  permissions)
+    shift
+    if ! runner_alive; then
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
+      exit 1
+    fi
+    PERM_WHAT="${1:-all}"
+    shift 2>/dev/null || true
+    case "$PERM_WHAT" in
+      accessibility|input|screen|all) ;;
+      *)
+        echo "Usage: ghostdesk -m <ID> permissions [accessibility|input|screen|all]"
+        exit 1
+        ;;
+    esac
+    if [ "$PERM_WHAT" = "accessibility" ] || [ "$PERM_WHAT" = "all" ]; then
+      open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    fi
+    if [ "$PERM_WHAT" = "input" ] || [ "$PERM_WHAT" = "all" ]; then
+      sleep 0.8
+      open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    fi
+    if [ "$PERM_WHAT" = "screen" ] || [ "$PERM_WHAT" = "all" ]; then
+      sleep 0.8
+      open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+    fi
+    echo "Opened System Settings inside monitor $MONITOR_ID ($BG_USER)."
+    echo "Add or enable the app in the monitor's own Privacy & Security lists:"
+    echo "  Accessibility      -> playback / posting mouse clicks"
+    echo "  Input Monitoring   -> recording mouse and keyboard events"
+    echo "  Screen Recording   -> screenshots and video capture"
+    echo "These permissions are per macOS user. Grant them inside the monitor, not on your host account."
+    ;;
+
+  tinyrecorder)
+    shift
+    if ! runner_alive; then
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
+      exit 1
+    fi
+    TR_APP="${1:-TinyRecorder}"
+    enqueue_request "open-app" "default" "-a $(printf '%q' "$TR_APP")"
+    sleep 0.8
+    open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+    sleep 0.8
+    open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
+    echo "Launched '$TR_APP' inside monitor $MONITOR_ID ($BG_USER)."
+    echo "In the monitor's System Settings, add '$TR_APP' to both lists and turn its switch on:"
+    echo "  1. Privacy & Security -> Accessibility (playback / posting mouse clicks)"
+    echo "  2. Privacy & Security -> Input Monitoring (recording mouse and keyboard events)"
+    echo "Then quit and reopen '$TR_APP' inside the monitor."
+    echo "If '$TR_APP' is not found, install it in /Applications (or the monitor user's ~/Applications) so $BG_USER can open it."
+    echo "Hotkeys: F7/F8 are TinyRecorder's keys; F9 hides/shows the GhostDesk viewer."
     ;;
 
   open-app)

@@ -11,7 +11,7 @@ GhostDesk turns one Mac into a multi-monitor command center: **Monitor 0 is your
 - **Strict live-RAM gate.** Before creating or booting a monitor, GhostDesk reads real host telemetry and refuses with exit code `1` when the monitor would not fit, or when kernel memory pressure is `WARN`/`CRITICAL`. **There is no `--force` flag.**
 - **Named monitors.** `--name "Build box"`, `monitor rename`, or rename right in the web app. `-m` accepts an ID, `m<ID>`, or a name.
 - **Dedicated web app.** `ghostdesk ui` (or **GhostDesk Sessions.app**) opens a local, token-protected dashboard with live previews, live/reserved RAM per monitor, RAM bar, Start/Stop/Hide/Rename/Remove, and a RAM-gated "Add monitor" dialog.
-- **F9 hide/show.** The installer adds a small host helper: press **F9** to hide the Screen Sharing viewer without moving the mouse, and press **F9** again to bring it back. It hides only the viewer window; monitor macros and processes keep running. If F9 is a media key on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* or press **Fn+F9**.
+- **F9 hide/show + locked viewer.** The installer adds a small host helper: press **F9** to hide the Screen Sharing viewer without moving the mouse, and press **F9** again to bring it back. While the viewer is visible, your cursor is locked inside the viewer window: clicks on the underlay/desktop, hide/close/minimize/quit shortcuts, Space/Mission Control swipes and hot corners are blocked. Only **F9** hides or shows the viewer. It hides only the viewer window; monitor macros and processes keep running. Grant **Accessibility** to `ghostdesk-hotkey` when macOS asks (System Settings → Privacy & Security → Accessibility). If F9 is a media key on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* or press **Fn+F9**.
 
 ## Requirements
 
@@ -19,6 +19,7 @@ GhostDesk turns one Mac into a multi-monitor command center: **Monitor 0 is your
 - Xcode Command Line Tools (`xcode-select --install`) for Python 3 (required by the RAM guard and web app) and for the native `vdisplay`, F9 hotkey, monitor click helpers and native app shell.
 - Remote Login (SSH) and Screen Sharing enabled in **System Settings → General → Sharing**.
 - An admin password for creating each monitor's isolated macOS account (sudo in Terminal, or the standard macOS admin prompt from the web app).
+- Accessibility permission for `ghostdesk-hotkey` (the F9 viewer lock helper) when macOS asks.
 
 ## Install
 
@@ -31,11 +32,11 @@ cd ghostdesk
 The installer:
 
 1. Installs the shared runtime (`bin/ghostdesk`, `runner.sh`, `bin/ram_guard.py`), the web app (`ui/`) and examples under `/Users/Shared/ghostdesk/`.
-2. Compiles `src/vdisplay.m`, `src/hotkey.m` (F9 viewer toggle) and `src/gclick.m` (monitor click helper) when `clang` is available, installs the F9 LaunchAgent, and installs the **GhostDesk Sessions.app** wrapper.
+2. Compiles `src/vdisplay.m`, `src/hotkey.m` (F9 viewer toggle + cursor lock) and `src/gclick.m` (monitor click helper) when `clang` is available, installs the F9 LaunchAgent, and installs the **GhostDesk Sessions.app** wrapper.
 3. Creates the passwordless loopback SSH tunnel key.
 4. Locks your primary home folder to `700` so isolated accounts cannot read it.
 5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`). No login password is saved by default; set one in the web app (select Monitor 1 → More info → Login password) before signing in.
-6. On updates, stops any old web app server and reloads the F9 hotkey helper so the updated code is used. Existing monitors keep their saved password until you change or clear it in the web app.
+6. On updates, stops any old web app server and reloads the F9 viewer lock helper so the updated code is used. Existing monitors keep their saved password until you change or clear it in the web app.
 
 Options: `./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name "<label>"] [--no-create] [--non-interactive]`. `--non-interactive` skips prompts and makes a random monitor password.
 
@@ -52,6 +53,7 @@ ghostdesk monitor password 1           # shows saved password state (--clear rem
 ghostdesk -m 1 hide                    # invisible after sign-in
 ghostdesk -m 1 exec "uname -a"
 ghostdesk -m 1 click 640 360          # click inside the monitor, not on your own screen
+ghostdesk -m 1 tinyrecorder            # launch TinyRecorder inside the monitor + open its permission panes
 ghostdesk monitor rename 1 "General"
 ghostdesk use "General"                # default target for commands without -m
 ghostdesk ui                           # web app at http://127.0.0.1:4780/
@@ -85,7 +87,7 @@ ghostdesk monitor repair <ID>
 - **Naming:** `NAME` and `LABEL` are stored in `monitors/m<ID>/monitor.env`; `-m` / `--monitor` / `GHOSTDESK_MONITOR` accept an ID, `m<ID>`, or a name (case-insensitive). Names are trimmed to 48 characters; control characters and `< > & " ' \` $ / \` are removed and spaces are collapsed. `ghostdesk use <ID|name>` writes `default_monitor`. Legacy `--session/-s` is accepted as an alias for `--monitor`.
 - **Login password:** new monitors have **no saved login password by default**. `monitor create` gives the new `ghostdesk<ID>` account an internal random password and does not store or show it. To be able to sign in, set a password in the web app: select the monitor, open **More info → Login password**, enter your Mac login password and press **Change password**, or tick *Generate a new separate password instead* to get a random one. If you want a password at creation time from the CLI, pass `--mac-password` (hidden prompt, not saved; `login_password` holds only the marker `__MAC_LOGIN_PASSWORD__`) or `--random-password` (20-character password saved in `monitors/m<ID>/login_password`, mode `600`). `ghostdesk monitor password <ID>` shows the saved state; `--reset [--random | --rebuild-account]` resets it and `--clear` removes the saved password. GhostDesk verifies that macOS accepts a new password and tries non-destructive fallbacks if `sysadminctl` refuses the reset. If those still fail, the web app offers a **Rebuild monitor account…** button with a confirmation; rebuilding deletes and recreates the monitor's macOS account and home folder (the GhostDesk workspace is kept) and resets that account's app permissions and settings.
 - **What `monitor create` does:** runs the RAM gate first (nothing is changed on refusal), picks the next free ID, probes a free tunnel port starting at `5900 + ID`, creates `ghostdesk<ID>` via `sysadminctl -addUser` (with your admin credentials when using the Mac login password, so the new account gets the password and Secure Token correctly; see [SECURITY.md](SECURITY.md)), adds it to `com.apple.access_ssh` and `com.apple.access_screensharing` when those groups exist and checks that the edit worked, writes `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` passing `m<ID>` to `runner.sh` (`LimitLoadToSessionType = Aqua`), and creates the private state folder `/Users/Shared/ghostdesk/monitors/m<ID>/` (host-owned, sticky `1700`, with least-privilege ACLs for the isolated user: read-only on `monitor.env`/`display.env`, read-write only on `workspace/`, `jobs/`, `queue/` and runtime state files) with `jobs/`, `queue/`, `workspace/`, `worker.env`, `display.env`, `display_state`, `runner.log`.
-- **Viewers:** each boot launches an independent Screen Sharing client: `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"`, so multiple virtual monitors stay alive side by side. The viewer is a separate window for the monitor's own session, not a mirror of your desktop. If Screen Sharing asks whether to share the display or log in, choose **Log In** as `ghostdesk<ID>`. `ghostdesk -m <ID> view` opens the viewer only while the monitor is online; it refuses when the monitor is offline instead of showing your own screen.
+- **Viewers:** each boot launches an independent Screen Sharing client: `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"`, so multiple virtual monitors stay alive side by side. The viewer is a separate window for the monitor's own session, not a mirror of your desktop. If Screen Sharing asks whether to share the display or log in, choose **Log In** as `ghostdesk<ID>`. `ghostdesk -m <ID> view` opens the viewer only while the monitor is online; it refuses when the monitor is offline instead of showing your own screen. While the viewer is visible, the F9 helper locks your cursor to it; press **F9** to hide/unlock. F7/F8 pass through to the monitor (TinyRecorder).
 - **Remove:** stops jobs, boots out the LaunchAgent/session, kills the tunnel, deletes `monitors/m<ID>/`. `--delete-user` also deletes the macOS user. Monitor 0 can never be removed.
 
 ## Live RAM gate (`scripts/ram_guard.py`)
@@ -164,6 +166,8 @@ Target any virtual monitor with `-m <ID|name>` (default: `default_monitor`, else
 | `resolution [WxH\|preset] [--hidpi]` | View or hot-swap the virtual display size |
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM) |
 | `open-app "<App>" [args…]` | Launch a GUI app inside the monitor |
+| `permissions [accessibility\|input\|screen\|all]` | Open the monitor's own Privacy & Security panes (for TinyRecorder, `gclick`, capture) |
+| `tinyrecorder [App Name]` | Launch TinyRecorder inside the monitor and open its Accessibility + Input Monitoring panes |
 | `exec "<cmd>"` | Synchronous command inside the monitor (up to 10 minutes) |
 | `click [x y] [--button left\|right\|middle] [--double] [--count N] [--delay ms]` | Click inside the monitor's own screen (no `x y`: click at the monitor's current cursor) |
 | `set-cmd [--job <n>] "<cmd>"`, `start`, `stop [--all]`, `restart`, `jobs`, `logs [--recent\|--clear]` | Background job supervisor |
@@ -230,7 +234,10 @@ See [SECURITY.md](SECURITY.md) for details.
 - **Your Mac password is refused in Screen Sharing** — set the password again in the web app, stop the monitor, start it again, and sign in as `ghostdesk<ID>` (not your own account name) with your Mac login password. If it still fails, run `ghostdesk monitor repair <ID>` in Terminal to re-add the Screen Sharing access group.
 - **The viewer shows your own screen or looks mirrored** — the monitor is offline or Screen Sharing was told to share the host display. Run `ghostdesk -m <ID> boot` and sign in as `ghostdesk<ID>`; if Screen Sharing asks *Share Display* or *Log In*, choose **Log In** so you get a separate window. `ghostdesk -m <ID> view` refuses to open while the monitor is offline, so it cannot fall back to a mirror.
 - **F9 does nothing** — run `ghostdesk doctor` and re-run `./install.sh` to compile and install the F9 helper. If F9 controls media playback, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**. Check `/tmp/ghostdesk-hotkey.log` for helper messages.
-- **Macro clicks land on your own screen** — a macro running in your own login session clicks your own screen. Run the macro inside the monitor (`ghostdesk -m <ID> exec "..."`) or use `ghostdesk -m <ID> click X Y` (with no coordinates it clicks at the monitor's current cursor). The first time, grant Post Event/Accessibility permission to `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> exec "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"`).
+- **Cursor is locked to the viewer / cannot click the underlay** — this is the viewer lock. Press **F9** to hide the viewer and free the cursor; press **F9** again to show it and lock it. If the lock does not engage, grant **Accessibility** to `ghostdesk-hotkey` in System Settings → Privacy & Security → Accessibility (run `ghostdesk doctor` to check).
+- **TinyRecorder mouse buttons do not register** — TinyRecorder must run inside the monitor, not on your host desktop, and needs **Accessibility** + **Input Monitoring** inside that monitor's own user session. Run `ghostdesk -m <ID> tinyrecorder` (or `ghostdesk -m <ID> permissions`), add TinyRecorder to both lists in the monitor's System Settings, then quit and reopen TinyRecorder inside the monitor. Its keyboard hotkeys (F7/F8) can work without those grants while mouse recording cannot.
+- **F8 hides something / F9 should hide the viewer** — F9 is the only key that hides the GhostDesk viewer. F7/F8 pass through to TinyRecorder (defaults: F6 record/stop, F7 stop everything, F8 play; remap in TinyRecorder → Preferences → Hotkeys). TinyRecorder hides its own window during playback by default; turn off *Hide during playback* in its settings if you do not want that.
+- **Macro clicks land on your own screen** — a macro running in your own login session clicks your own screen. Run the macro inside the monitor (`ghostdesk -m <ID> exec "..."`) or use `ghostdesk -m <ID> click X Y` (with no coordinates it clicks at the monitor's current cursor). The first time, grant Post Event/Accessibility permission to `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> permissions accessibility`).
 - **Preview unavailable** — grant Screen Recording to `/bin/zsh` inside that monitor's user session, or check `ghostdesk -m <ID> logs`.
 
 ## Development & checks
@@ -240,7 +247,7 @@ for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.
 python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
 node --check ui/app.js
 clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay   # macOS + CLT
-clang -O2 -fobjc-arc -framework Cocoa -framework Carbon src/hotkey.m -o /tmp/ghostdesk-hotkey
+clang -O2 -fobjc-arc -framework Cocoa -framework Carbon -framework ApplicationServices src/hotkey.m -o /tmp/ghostdesk-hotkey
 clang -O2 -framework CoreGraphics -framework ApplicationServices src/gclick.m -o /tmp/gclick
 ```
 

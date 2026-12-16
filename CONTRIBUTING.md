@@ -26,7 +26,7 @@ Remove personal paths, tokens, and screenshots before you post.
    node --check ui/app.js
    # on macOS with Xcode Command Line Tools:
    clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay
-   clang -O2 -fobjc-arc -framework Cocoa -framework Carbon src/hotkey.m -o /tmp/ghostdesk-hotkey
+   clang -O2 -fobjc-arc -framework Cocoa -framework Carbon -framework ApplicationServices src/hotkey.m -o /tmp/ghostdesk-hotkey
    clang -O2 -framework CoreGraphics -framework ApplicationServices src/gclick.m -o /tmp/gclick
    ```
 

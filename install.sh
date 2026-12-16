@@ -188,13 +188,13 @@ if command -v clang >/dev/null 2>&1 && xcrun --show-sdk-path >/dev/null 2>&1; th
   else
     echo "Note: Could not compile vdisplay.m; falling back to built-in macOS session virtual display."
   fi
-  echo "Compiling GhostDesk F9 viewer hotkey helper..."
-  if sudo clang -O2 -fobjc-arc -framework Cocoa -framework Carbon \
+  echo "Compiling GhostDesk F9 viewer lock helper..."
+  if sudo clang -O2 -fobjc-arc -framework Cocoa -framework Carbon -framework ApplicationServices \
     "$REPO_DIR/src/hotkey.m" -o "$GLOBAL_DIR/bin/ghostdesk-hotkey" 2>/dev/null; then
     sudo chmod 755 "$GLOBAL_DIR/bin/ghostdesk-hotkey"
-    echo "Compiled F9 viewer hotkey helper successfully."
+    echo "Compiled F9 viewer lock helper successfully."
   else
-    echo "Note: Could not compile hotkey.m; F9 viewer toggle will not be installed."
+    echo "Note: Could not compile hotkey.m; F9 viewer toggle and cursor lock will not be installed."
   fi
   echo "Compiling GhostDesk monitor click helper (gclick)..."
   if sudo clang -O2 -framework CoreGraphics -framework ApplicationServices \
@@ -206,7 +206,7 @@ if command -v clang >/dev/null 2>&1 && xcrun --show-sdk-path >/dev/null 2>&1; th
   fi
 else
   echo "Note: Xcode Command Line Tools not detected; using built-in macOS session virtual display."
-  echo "      F9 viewer toggle and 'ghostdesk click' also need Xcode CLT: run 'xcode-select --install' and re-run ./install.sh."
+  echo "      F9 viewer lock and 'ghostdesk click' also need Xcode CLT: run 'xcode-select --install' and re-run ./install.sh."
 fi
 
 install_hotkey_agent() {
@@ -219,7 +219,7 @@ install_hotkey_agent() {
       "$lc" bootout "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
     fi
     rm -f "$plist"
-    echo "Note: F9 viewer toggle helper is not installed (compile failed or Xcode Command Line Tools missing)."
+    echo "Note: F9 viewer lock helper is not installed (compile failed or Xcode Command Line Tools missing)."
     return 0
   fi
   mkdir -p "$HOME/Library/LaunchAgents"
@@ -266,7 +266,7 @@ EOF_HOTKEY_PLIST
       "$lc" load -w "$plist" >/dev/null 2>&1 || "$lc" kickstart -k "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
     fi
   fi
-  echo "Installed F9 viewer toggle LaunchAgent (hide/show Screen Sharing)."
+  echo "Installed F9 viewer lock LaunchAgent (hide/show Screen Sharing + cursor lock)."
 }
 install_hotkey_agent
 
@@ -447,6 +447,8 @@ if [ -f "$MONITORS_DIR/m1/monitor.env" ] && "$BIN_DIR/ghostdesk" monitor passwor
 fi
 echo "  3. ghostdesk -m 1 boot        Sign in as ghostdesk1 with its login password"
 echo "  4. ghostdesk -m 1 hide        Go invisible after sign-in"
-echo "     F9 hides/shows the GhostDesk viewer (installed by this script)."
+echo "     F9 hides/shows the GhostDesk viewer and locks your cursor to it while visible."
+echo "     The first time you open the viewer, macOS asks for Accessibility for ghostdesk-hotkey; turn it on in System Settings -> Privacy & Security -> Accessibility."
+echo "     For TinyRecorder inside a monitor: ghostdesk -m 1 tinyrecorder (opens Accessibility + Input Monitoring in the monitor)."
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""
 echo "     IDs auto-increment (1, 2, 3, ... N) with no software cap; the RAM gate keeps your Mac safe."
