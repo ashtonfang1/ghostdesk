@@ -110,51 +110,6 @@ img {
   justify-content: flex-end;
 }
 
-.live-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 11px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  white-space: nowrap;
-  color: #a7f3d0;
-  background: rgba(61, 220, 151, 0.08);
-  border: 1px solid rgba(61, 220, 151, 0.22);
-}
-
-.live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--green);
-  animation: pulse 2.4s ease-out infinite;
-  flex-shrink: 0;
-}
-
-.live-pill.waiting {
-  color: var(--muted);
-  background: rgba(255, 255, 255, 0.04);
-  border-color: var(--line);
-}
-
-.live-pill.waiting .live-dot {
-  background: #8290a8;
-  animation: none;
-}
-
-.live-pill.offline {
-  color: #fde68a;
-  background: rgba(245, 196, 81, 0.08);
-  border-color: rgba(245, 196, 81, 0.25);
-}
-
-.live-pill.offline .live-dot {
-  background: var(--amber);
-  animation: none;
-}
-
 @keyframes pulse {
   0% { box-shadow: 0 0 0 0 rgba(61, 220, 151, 0.5); }
   70% { box-shadow: 0 0 0 6px rgba(61, 220, 151, 0); }

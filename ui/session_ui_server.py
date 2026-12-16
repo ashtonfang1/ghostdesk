@@ -195,6 +195,17 @@ def login_user_name() -> str:
     return login_user
 
 
+def login_user_home() -> str:
+    login_user = login_user_name()
+    if login_user:
+        try:
+            import pwd
+            return pwd.getpwnam(login_user).pw_dir
+        except Exception:  # noqa: BLE001
+            pass
+    return str(Path.home())
+
+
 def mac_password_error(value) -> str | None:
     if value is None or value == "":
         return None
@@ -259,6 +270,9 @@ def plan_details_text(plan: dict) -> str:
 
 
 def summarize_cli_error(text: str) -> str:
+    low_all = (text or "").lower()
+    if "user canceled" in low_all or "(-128)" in low_all:
+        return "Canceled. Nothing was changed."
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     for line in lines:
         low = line.lower()
@@ -430,30 +444,117 @@ class MonitorService:
         return items
 
     # ---------- CLI bridge ----------
+    @staticmethod
+    def _terminate_process(proc: subprocess.Popen) -> None:
+        """Stop a timed-out helper and every child in its process group."""
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            try:
+                proc.terminate()
+            except OSError:
+                pass
+        try:
+            proc.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            pass
+        # Always force the whole group: a child can ignore SIGTERM or outlive its parent.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            if proc.poll() is None:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                pass
+
+    @staticmethod
+    def _run_process(argv: list[str], timeout: float = 5.0, input_text: str | None = None,
+                     env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+        """Run a helper without pipes or a shared terminal.
+
+        Output goes to temporary files, so a background child that inherits
+        stdout/stderr cannot keep the call waiting. Stdin is only connected for
+        a supplied password; otherwise it is empty, so sudo cannot sit at a
+        hidden prompt in the Terminal that started the web app.
+        """
+        with tempfile.TemporaryFile() as out_f, tempfile.TemporaryFile() as err_f:
+            stdin_f = None
+            try:
+                if input_text is not None:
+                    stdin_f = tempfile.TemporaryFile()
+                    stdin_f.write(input_text.encode("utf-8", "replace"))
+                    stdin_f.seek(0)
+                    stdin_arg = stdin_f
+                else:
+                    stdin_arg = subprocess.DEVNULL
+                try:
+                    proc = subprocess.Popen(
+                        argv,
+                        stdin=stdin_arg,
+                        stdout=out_f,
+                        stderr=err_f,
+                        env=env,
+                        start_new_session=True,
+                    )
+                except OSError as exc:
+                    reason = exc.strerror or str(exc) or exc.__class__.__name__
+                    return subprocess.CompletedProcess(
+                        argv, 127, "",
+                        f"Error: GhostDesk could not start its helper ({reason}). Run ./install.sh again.",
+                    )
+                try:
+                    rc = proc.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    MonitorService._terminate_process(proc)
+                    out_f.seek(0)
+                    err_f.seek(0)
+                    stdout = out_f.read().decode("utf-8", "replace")
+                    stderr = err_f.read().decode("utf-8", "replace").rstrip()
+                    note = (
+                        f"Error: GhostDesk did not finish within {int(timeout)} seconds. "
+                        "Check for a macOS prompt, then try again."
+                    )
+                    stderr = (stderr + "\n" + note) if stderr else note
+                    return subprocess.CompletedProcess(argv, 124, stdout, stderr)
+                out_f.seek(0)
+                err_f.seek(0)
+                return subprocess.CompletedProcess(
+                    argv, rc,
+                    out_f.read().decode("utf-8", "replace"),
+                    err_f.read().decode("utf-8", "replace"),
+                )
+            finally:
+                if stdin_f is not None:
+                    stdin_f.close()
+
     def _run_cli(self, args: list[str], timeout: float = 5.0):
         if not self.cli_path:
-            return None
-        try:
-            return subprocess.run(
-                [self.cli_path, *args],
-                capture_output=True,
-                text=True,
-                timeout=timeout,
+            return subprocess.CompletedProcess(
+                args, 127, "",
+                "Error: GhostDesk CLI path was not found. Run ./install.sh again.",
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+        return self._run_process([self.cli_path, *args], timeout=timeout)
 
     def _run_cli_elevated(self, args: list[str], timeout: float = 180.0):
         """Run a mutating CLI command, using macOS admin authorization when needed.
 
-        Creating a monitor needs root for ``sysadminctl``/``launchctl``. When the
-        web app is not attached to a terminal, macOS can still show its standard
+        Creating a monitor, stopping it or removing it needs root for
+        ``sysadminctl``/``launchctl``. The web app can show macOS's standard
         administrator prompt via ``osascript``. The CLI keeps file ownership on
-        the login user through ``GHOSTDESK_LOGIN_USER``.
+        the login user through ``GHOSTDESK_LOGIN_USER`` and ``HOME``.
         """
         if sys.platform == "darwin" and os.geteuid() != 0 and shutil.which("osascript"):
             login_user = login_user_name()
             parts: list[str] = []
+            home = login_user_home()
+            if home:
+                parts.append(f"HOME={shlex.quote(home)}")
             if login_user:
                 parts.append(f"GHOSTDESK_LOGIN_USER={shlex.quote(login_user)}")
             for key in ("GHOSTDESK_GLOBAL_DIR", "GHOSTDESK_USERS_ROOT", "GHOSTDESK_RAM_GUARD"):
@@ -464,32 +565,24 @@ class MonitorService:
             shell_cmd = " ".join(parts)
             apple = shell_cmd.replace("\\", "\\\\").replace('"', '\\"')
             script = f'do shell script "{apple}" with administrator privileges'
-            try:
-                return subprocess.run(
-                    ["osascript", "-e", script],
-                    capture_output=True, text=True, timeout=timeout,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                return None
+            return self._run_process(["osascript", "-e", script], timeout=timeout)
         return self._run_cli(args, timeout=timeout)
 
     def _run_cli_with_password(self, args: list[str], password: str, timeout: float = 240.0):
-        """Run the create CLI with the Mac login password supplied on stdin."""
+        """Run the CLI with the Mac login password supplied on stdin only."""
         env = os.environ.copy()
         login_user = login_user_name()
         if login_user:
             env["GHOSTDESK_LOGIN_USER"] = login_user
-        try:
-            return subprocess.run(
-                [self.cli_path, *args, "--mac-password-stdin"],
-                input=password + "\n",
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                env=env,
+        if not self.cli_path:
+            return subprocess.CompletedProcess(
+                args, 127, "",
+                "Error: GhostDesk CLI path was not found. Run ./install.sh again.",
             )
-        except (OSError, subprocess.TimeoutExpired):
-            return None
+        return self._run_process(
+            [self.cli_path, *args, "--mac-password-stdin"],
+            timeout=timeout, input_text=password + "\n", env=env,
+        )
 
     def _monitors_snapshot(self) -> dict:
         proc = self._run_cli(["monitors", "--json"], timeout=8.0)
@@ -727,7 +820,6 @@ class MonitorService:
         if monitor is None:
             return 404, {"ok": False, "error": "Unknown monitor"}
         payload = payload or {}
-        timeout = 20.0
         if action == "set_password":
             random_pw = bool(payload.get("random"))
             rebuild = bool(payload.get("rebuild")) and not random_pw
@@ -750,8 +842,6 @@ class MonitorService:
                 if rebuild:
                     args.append("--rebuild-account")
                 proc = self._run_cli_with_password(args, mac_password, timeout=240.0)
-            if proc is None:
-                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 if random_pw:
@@ -765,8 +855,12 @@ class MonitorService:
                 if failure:
                     return failure
                 # Return only sanitized details: sysadminctl output must never include the Mac password.
-                friendly = ("GhostDesk could not rebuild the monitor account. See the details below." if rebuild
-                            else "GhostDesk could not change the password. See the details below.")
+                if proc.returncode == 124:
+                    friendly = "GhostDesk did not finish in time. Check for a macOS prompt, then try again."
+                elif rebuild:
+                    friendly = "GhostDesk could not rebuild the monitor account. See the details below."
+                else:
+                    friendly = "GhostDesk could not change the password. See the details below."
                 can_rebuild = (not rebuild) and monitor.get("user") == f"ghostdesk{mid}"
                 return 500, {
                     "ok": False,
@@ -791,26 +885,24 @@ class MonitorService:
                 result["rebuilt"] = True
             return 200, result
         if action == "view":
-            proc = self._run_cli(["-m", str(mid), "view"], timeout=timeout)
+            proc = self._run_cli(["-m", str(mid), "view"], timeout=60.0)
         elif action == "hide":
-            proc = self._run_cli(["-m", str(mid), "hide"], timeout=10.0)
+            proc = self._run_cli(["-m", str(mid), "hide"], timeout=60.0)
         elif action == "use":
-            proc = self._run_cli(["use", str(mid)], timeout=10.0)
+            proc = self._run_cli(["use", str(mid)], timeout=60.0)
         elif action == "boot":
-            proc = self._run_cli(["-m", str(mid), "boot"], timeout=45.0)
+            proc = self._run_cli(["-m", str(mid), "boot"], timeout=60.0)
         elif action == "shutdown":
-            proc = self._run_cli(["-m", str(mid), "shutdown"], timeout=30.0)
+            proc = self._run_cli_elevated(["-m", str(mid), "shutdown"], timeout=180.0)
         elif action == "rename":
             name = clean_name(payload.get("name"))
             if not name:
                 return 400, {"ok": False, "error": "Name cannot be empty (max 48 characters)."}
-            proc = self._run_cli(["monitor", "rename", str(mid), name], timeout=10.0)
+            proc = self._run_cli(["monitor", "rename", str(mid), name], timeout=60.0)
         elif action == "remove":
-            proc = self._run_cli(["monitor", "remove", str(mid)], timeout=45.0)
+            proc = self._run_cli_elevated(["monitor", "remove", str(mid)], timeout=180.0)
         else:
             return 400, {"ok": False, "error": "Unsupported action"}
-        if proc is None:
-            return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
         output = (proc.stdout or "").strip()
         err = (proc.stderr or "").strip()
         if proc.returncode != 0:
@@ -845,8 +937,6 @@ class MonitorService:
             if hidpi:
                 args.append("--hidpi")
             proc = self._run_cli(args + ["--json"], timeout=15.0)
-            if proc is None:
-                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode not in (0, 1):
                 return 500, {"ok": False, "error": out[-1500:] or f"ghostdesk monitor plan exited with {proc.returncode}"}
@@ -883,8 +973,6 @@ class MonitorService:
                 proc = self._run_cli_with_password(args, mac_password, timeout=240.0)
             else:
                 proc = self._run_cli_elevated(args, timeout=240.0)
-            if proc is None:
-                return 502, {"ok": False, "error": "GhostDesk CLI did not respond"}
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 message = out or f"ghostdesk monitor create exited with {proc.returncode}"
@@ -907,10 +995,13 @@ class MonitorService:
                     details = sanitize_mac_details(message, mac_password) or f"ghostdesk monitor create exited with code {proc.returncode}."
                     log_ui_error(f"monitor creation failed: {details.replace(chr(10), ' | ')[:800]}")
                     # Return only sanitized details: sysadminctl output must never include the Mac password.
+                    friendly = "GhostDesk could not create the monitor. See the details below."
+                    if proc.returncode == 124:
+                        friendly = "GhostDesk did not finish in time. Check for a macOS prompt, then try again."
                     return 500, {
                         "ok": False,
                         "error": details,
-                        "friendly": "GhostDesk could not create the monitor. See the details below.",
+                        "friendly": friendly,
                     }
                 log_ui_error(f"monitor creation failed: {message.replace(chr(10), ' | ')[:600]}")
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}

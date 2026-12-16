@@ -41,8 +41,6 @@
     ramReserve: $('ram-reserve'),
     ramDetail: $('ram-detail'),
     pressurePill: $('pressure-pill'),
-    refreshState: $('refresh-state'),
-    refreshText: $('refresh-text'),
     btnAdd: $('btn-add'),
     dockAvatar: $('dock-avatar'),
     dockName: $('dock-name'),
@@ -1048,16 +1046,10 @@
           if (!def && state.monitors.length) def = state.monitors[0];
           state.selectedKey = def ? String(def.id) : 'host';
         }
-        els.refreshState.className = 'live-pill';
-        els.refreshText.textContent = 'Live';
-        els.refreshState.title = 'This page only shows status. Nothing changes until you press a button.';
         renderAll();
       })
-      .catch(function (err) {
+      .catch(function () {
         state.connected = false;
-        els.refreshState.className = 'live-pill offline';
-        els.refreshText.textContent = (err && err.friendly) || 'Reconnecting…';
-        els.refreshState.title = (err && err.message) || 'The web app is not answering. Retrying…';
         els.sessionList.classList.add('is-stale');
         renderDock();
       })

@@ -1089,7 +1089,8 @@ write_default_monitor() {
     rm -f "$tmp" 2>/dev/null || true
     return 0
   fi
-  echo "$rid" | priv tee "$dm" >/dev/null 2>&1 || true
+  # Pass the value as an argument so the osascript fallback does not lose piped stdin.
+  priv sh -c 'printf "%s\n" "$1" > "$2"; chmod 666 "$2" 2>/dev/null || true' sh "$rid" "$dm" >/dev/null 2>&1 || true
 }
 
 cmd_use() {
