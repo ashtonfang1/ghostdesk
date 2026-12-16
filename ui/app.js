@@ -66,6 +66,7 @@
     setMacPw: $('set-macpw'),
     setRandomPw: $('set-randompw'),
     btnPassword: $('btn-password'),
+    btnClearPassword: $('btn-clear-password'),
     btnRebuild: $('btn-rebuild'),
     passwordResult: $('password-result'),
     toast: $('toast'),
@@ -76,9 +77,6 @@
     addCustomRes: $('add-custom-res'),
     customResField: $('custom-res-field'),
     addProfile: $('add-profile'),
-    addRandomPw: $('add-randompw'),
-    addMacPw: $('add-macpw'),
-    addMacPwField: $('add-macpw-field'),
     addHidpi: $('add-hidpi'),
     planBox: $('plan-box'),
     planTitle: $('plan-title'),
@@ -590,6 +588,8 @@
       els.passwordResult.replaceChildren();
       els.btnPassword.disabled = false;
       els.btnPassword.textContent = 'Change password';
+      els.btnClearPassword.disabled = false;
+      els.btnClearPassword.textContent = 'Clear saved password';
       els.btnRebuild.hidden = true;
       els.btnRebuild.disabled = false;
       els.btnRebuild.textContent = 'Rebuild monitor account…';
@@ -600,8 +600,9 @@
     } else if (m.password_mode === 'random') {
       els.passwordStatus.textContent = 'Monitor ' + m.id + ' (' + account + ') uses its own saved password.';
     } else {
-      els.passwordStatus.textContent = 'Set the login password for Monitor ' + m.id + ' (' + account + ').';
+      els.passwordStatus.textContent = 'No login password is set for Monitor ' + m.id + ' (' + account + '). Set one below before you sign in.';
     }
+    els.btnClearPassword.hidden = m.password_mode === 'none';
     if (document.activeElement !== els.renameInput) {
       els.renameInput.value = m.name;
     }
@@ -670,17 +671,7 @@
   }
 
   function createPayload() {
-    var payload = basePayload();
-    if (!els.addRandomPw.checked) payload.mac_password = els.addMacPw.value;
-    return payload;
-  }
-
-  function clearCreateError() {
-    if (els.createResult.hidden || state.created) return;
-    els.createResult.hidden = true;
-    els.createResult.className = 'create-result';
-    els.createResult.replaceChildren();
-    if (els.planBox.classList.contains('fail')) schedulePlan();
+    return basePayload();
   }
 
   function setPlan(kind, title, text, details) {
@@ -775,9 +766,6 @@
     state.creating = false;
     state.created = false;
     els.addName.value = '';
-    els.addMacPw.value = '';
-    els.addRandomPw.checked = false;
-    els.addMacPwField.hidden = false;
     els.btnCreate.textContent = 'Create monitor';
     els.btnCreate.disabled = true;
     els.customResField.hidden = els.addResolution.value !== 'custom';
@@ -792,9 +780,6 @@
     els.planSeq += 1;
     els.createResult.hidden = true;
     els.createResult.replaceChildren();
-    els.addMacPw.value = '';
-    els.addRandomPw.checked = false;
-    els.addMacPwField.hidden = false;
     var back = state.modalReturnFocus || els.btnAdd;
     state.modalReturnFocus = null;
     setTimeout(function () {
@@ -830,14 +815,6 @@
       return;
     }
     if (!state.planFits || state.creating) return;
-    if (!els.addRandomPw.checked && !els.addMacPw.value) {
-      els.createResult.hidden = false;
-      els.createResult.className = 'create-result error';
-      els.createResult.replaceChildren();
-      els.createResult.append(el('strong', null, 'Enter your Mac login password, or choose a separate password.'));
-      els.addMacPw.focus();
-      return;
-    }
     state.creating = true;
     var payload = createPayload();
     payload.action = 'create';
@@ -848,7 +825,6 @@
         state.creating = false;
         state.created = true;
         state.planFits = true;
-        els.addMacPw.value = '';
         setPlan('ok', 'Created', 'The new monitor is ready.');
         var out = data.output || '';
         var made = /Created Monitor (\d+):\s*'([^']*)'/.exec(out);
@@ -862,11 +838,16 @@
         var login = /Login:\s+user\s+'([^']+)',\s+password:\s*([^\n]+)/.exec(out);
         if (login) {
           var pass = login[2].trim();
-          var passText = /^same as your Mac login password$/i.test(pass)
-            ? 'your Mac login password'
-            : 'password ' + pass;
-          els.createResult.append(el('span', 'result-sub',
-            'Sign in as ' + login[1] + ' with ' + passText + ' when the screen opens.'));
+          if (/^not set/i.test(pass)) {
+            els.createResult.append(el('span', 'result-sub',
+              'No login password is set. Open More info → Login password to set one before you sign in as ' + login[1] + '.'));
+          } else {
+            var passText = /^same as your Mac login password$/i.test(pass)
+              ? 'your Mac login password'
+              : 'password ' + pass;
+            els.createResult.append(el('span', 'result-sub',
+              'Sign in as ' + login[1] + ' with ' + passText + ' when the screen opens.'));
+          }
         } else {
           els.createResult.append(el('span', 'result-sub', 'It will appear in the monitor list.'));
         }
@@ -927,6 +908,7 @@
     state.passwordBusy = true;
     clearPasswordResult();
     els.btnPassword.disabled = true;
+    els.btnClearPassword.disabled = true;
     els.btnRebuild.disabled = true;
     els.btnPassword.textContent = rebuild ? 'Rebuilding…' : 'Changing…';
     els.btnRebuild.textContent = 'Rebuilding…';
@@ -935,6 +917,7 @@
         if (state.passwordForKey !== key) return;
         state.passwordBusy = false;
         els.btnPassword.disabled = false;
+        els.btnClearPassword.disabled = false;
         els.btnRebuild.disabled = false;
         els.btnPassword.textContent = 'Change password';
         els.btnRebuild.textContent = 'Rebuild monitor account…';
@@ -970,12 +953,55 @@
         if (state.passwordForKey !== key) return;
         state.passwordBusy = false;
         els.btnPassword.disabled = false;
+        els.btnClearPassword.disabled = false;
         els.btnRebuild.disabled = false;
         els.btnPassword.textContent = 'Change password';
         els.btnRebuild.textContent = 'Rebuild monitor account…';
         var data = (err && err.data) ? err.data : {};
         var friendly = data.friendly || (err && err.message) || 'GhostDesk could not change the password. Please try again.';
         showPasswordError(friendly, data.error || '', Boolean(data.can_rebuild));
+      });
+  }
+
+  function clearPassword() {
+    var m = selectedVirtual();
+    if (!m || state.passwordBusy) return;
+    var key = String(m.id);
+    var mid = m.id;
+    var acct = m.user || ('ghostdesk' + m.id);
+    state.passwordBusy = true;
+    clearPasswordResult();
+    els.btnPassword.disabled = true;
+    els.btnClearPassword.disabled = true;
+    els.btnRebuild.disabled = true;
+    els.btnClearPassword.textContent = 'Clearing…';
+    apiPost('/api/monitors/' + encodeURIComponent(key) + '/action', { action: 'set_password', clear: true })
+      .then(function () {
+        if (state.passwordForKey !== key) return;
+        state.passwordBusy = false;
+        els.btnPassword.disabled = false;
+        els.btnClearPassword.disabled = false;
+        els.btnRebuild.disabled = false;
+        els.btnClearPassword.textContent = 'Clear saved password';
+        els.passwordResult.hidden = false;
+        els.passwordResult.className = 'create-result success';
+        els.passwordResult.replaceChildren();
+        els.passwordResult.append(el('strong', null, 'Saved login password cleared.'));
+        els.passwordResult.append(el('span', 'result-sub',
+          'Monitor ' + mid + ' (' + acct + ') has no saved login password. Set a new one below before you sign in.'));
+        showToast('Saved login password cleared for Monitor ' + mid + '.', false);
+        refresh();
+      })
+      .catch(function (err) {
+        if (state.passwordForKey !== key) return;
+        state.passwordBusy = false;
+        els.btnPassword.disabled = false;
+        els.btnClearPassword.disabled = false;
+        els.btnRebuild.disabled = false;
+        els.btnClearPassword.textContent = 'Clear saved password';
+        var data = (err && err.data) ? err.data : {};
+        var friendly = data.friendly || (err && err.message) || 'GhostDesk could not clear the saved password. Please try again.';
+        showPasswordError(friendly, data.error || '', false);
       });
   }
 
@@ -1078,7 +1104,7 @@
     apiPost('/api/monitors/' + encodeURIComponent(key) + '/action', { action: action })
       .then(function () {
         if (action === 'view') showToast('Showing ' + m.name + '.', false);
-        else if (action === 'boot') showToast('Starting ' + m.name + '. Sign in if the screen asks.', false);
+        else if (action === 'boot') showToast('Starting ' + m.name + '. Sign in as ' + (m.user || ('ghostdesk' + m.id)) + '; choose Log In if asked.', false);
         else if (action === 'hide') showToast('Screens hidden. Monitors keep running.', false);
         else if (action === 'use') showToast(m.name + ' is now the default monitor.', false);
         else if (action === 'shutdown') showToast('Stopped ' + m.name + '. Its memory is free again.', false);
@@ -1152,17 +1178,13 @@
   els.addProfile.addEventListener('change', schedulePlan);
   els.addHidpi.addEventListener('change', schedulePlan);
   els.addCustomRes.addEventListener('input', schedulePlan);
-  els.addRandomPw.addEventListener('change', function () {
-    els.addMacPwField.hidden = els.addRandomPw.checked;
-    clearCreateError();
-  });
-  els.addMacPw.addEventListener('input', clearCreateError);
   els.setRandomPw.addEventListener('change', function () {
     els.setMacPwField.hidden = els.setRandomPw.checked;
     clearPasswordResult();
   });
   els.setMacPw.addEventListener('input', clearPasswordResult);
   els.btnPassword.addEventListener('click', function () { changePassword(false); });
+  els.btnClearPassword.addEventListener('click', clearPassword);
   els.btnRebuild.addEventListener('click', rebuildAccount);
   els.setMacPw.addEventListener('keydown', function (e) {
     if (e.key === 'Enter') {

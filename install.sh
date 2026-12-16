@@ -431,21 +431,22 @@ echo ""
 echo ""
 if [ ${#existing_ids[@]} -gt 0 ]; then
   for mid in "${existing_ids[@]}"; do
-    if "$BIN_DIR/ghostdesk" monitor password "$mid" 2>/dev/null | grep -q "Password: same as your Mac login password"; then
-      continue
+    if "$BIN_DIR/ghostdesk" monitor password "$mid" 2>/dev/null | grep -q "Password: (not stored"; then
+      echo "Monitor $mid has no login password set."
+      echo "      Open the GhostDesk web app, select Monitor $mid, open More info > Login password, and set one before signing in."
+      echo ""
     fi
-    echo "Monitor $mid still has its own login password."
-    echo "      To use your Mac login password, open the GhostDesk web app, select Monitor $mid,"
-    echo "      open More info, and use Login password > Change password."
-    echo ""
   done
 fi
 echo "Installation complete!"
 echo "Next steps:"
 echo "  1. source ~/.zshrc"
-echo "  2. ghostdesk -m 1 boot        Sign in as ghostdesk1 with your Mac login password"
-echo "  3. ghostdesk -m 1 hide        Go invisible after sign-in"
-echo "  4. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
+echo "  2. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
+if [ -f "$MONITORS_DIR/m1/monitor.env" ] && "$BIN_DIR/ghostdesk" monitor password 1 2>/dev/null | grep -q "Password: (not stored"; then
+  echo "     Select Monitor 1, open More info > Login password, and set a login password."
+fi
+echo "  3. ghostdesk -m 1 boot        Sign in as ghostdesk1 with its login password"
+echo "  4. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "     F9 hides/shows the GhostDesk viewer (installed by this script)."
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""
 echo "     IDs auto-increment (1, 2, 3, ... N) with no software cap; the RAM gate keeps your Mac safe."

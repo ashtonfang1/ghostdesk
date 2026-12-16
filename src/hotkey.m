@@ -1,6 +1,7 @@
 // GhostDesk F9 viewer toggle helper.
 // Runs as the host user from ~/Library/LaunchAgents/com.ghostdesk.hotkey.plist.
 // Press F9 to hide the Screen Sharing viewer; press F9 again to show it.
+// It hides only the viewer window; monitor jobs and processes keep running.
 // If no viewer is open, F9 asks the GhostDesk CLI to open the default monitor's viewer.
 
 #import <Cocoa/Cocoa.h>

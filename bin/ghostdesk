@@ -462,9 +462,12 @@ print_session_limit_diagnostic() {
   if login_password_is_mac; then
     echo "  - If you have not signed in yet, sign in as '$BG_USER' with your Mac login password"
     echo "    in the Screen Sharing window."
-  else
+  elif login_password_is_set; then
     echo "  - If you have not signed in yet, enter the password from 'ghostdesk monitor password $MONITOR_ID'"
     echo "    in the Screen Sharing window."
+  else
+    echo "  - No login password is set. Open the GhostDesk web app, select Monitor $MONITOR_ID,"
+    echo "    open More info > Login password, and set one. Then sign in as '$BG_USER' in the Screen Sharing window."
   fi
   echo "  - If sign-in succeeds but this monitor stays offline, macOS may have reached its concurrent"
   echo "    GUI login session limit (each GhostDesk monitor is a separate Aqua login)."
@@ -694,6 +697,10 @@ MAC_PW_MARKER="__MAC_LOGIN_PASSWORD__"
 
 login_password_is_mac() {
   [ -n "${LOGIN_PW_FILE:-}" ] && [ -s "$LOGIN_PW_FILE" ] && [ "$(cat "$LOGIN_PW_FILE" 2>/dev/null)" = "$MAC_PW_MARKER" ]
+}
+
+login_password_is_set() {
+  [ -n "${LOGIN_PW_FILE:-}" ] && [ -s "$LOGIN_PW_FILE" ]
 }
 
 # Check an entered Mac login password without relying on a cached sudo ticket.
@@ -1286,7 +1293,7 @@ cmd_monitor_plan() {
 }
 
 cmd_monitor_create() {
-  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL="" PW_MODE="auto"
+  local RES_SPEC="1920x1080" PROFILE="standard" HIDPI=0 NAME_VAL="" PW_MODE="none"
   while [ $# -gt 0 ]; do
     case "$1" in
       --resolution|-r) [ $# -ge 2 ] || { echo "Error: --resolution requires a value." >&2; exit 1; }; RES_SPEC="$2"; shift 2 ;;
@@ -1297,9 +1304,9 @@ cmd_monitor_create() {
       --profile=*) PROFILE="${1#*=}"; shift ;;
       --name) NAME_VAL="${2:-}"; shift 2 ;;
       --name=*) NAME_VAL="${1#*=}"; shift ;;
-      --random-password) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="random"; shift ;;
-      --mac-password) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac"; shift ;;
-      --mac-password-stdin) [ "$PW_MODE" = "auto" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac-stdin"; shift ;;
+      --random-password) [ "$PW_MODE" = "none" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="random"; shift ;;
+      --mac-password) [ "$PW_MODE" = "none" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac"; shift ;;
+      --mac-password-stdin) [ "$PW_MODE" = "none" ] || { echo "Error: choose only one password option." >&2; exit 1; }; PW_MODE="mac-stdin"; shift ;;
       *) echo "Unknown option for 'monitor create': $1" >&2; exit 1 ;;
     esac
   done
@@ -1344,46 +1351,49 @@ cmd_monitor_create() {
   if id "$NEW_USER" >/dev/null 2>&1; then ACCOUNT_EXISTS=1; fi
   local NEEDS_PW=0
   if [ -n "$sysadmin_bin" ]; then
-    if [ "$ACCOUNT_EXISTS" -eq 0 ] || [ ! -s "$NEW_DIR/login_password" ]; then
+    if [ "$ACCOUNT_EXISTS" -eq 0 ]; then
+      NEEDS_PW=1
+    elif [ "$PW_MODE" != "none" ] && [ ! -s "$NEW_DIR/login_password" ]; then
       NEEDS_PW=1
     fi
   fi
 
   # Pick the login password before any files or accounts change.
-  local pw="" pw_is_mac=0
+  # Default is no saved password: the account gets an internal random password
+  # that GhostDesk does not store or show. Set one in the web app settings.
+  local pw="" pw_is_mac=0 save_pw=0
   if [ "$NEEDS_PW" -eq 1 ]; then
-    local use_mac_pw=0
     case "$PW_MODE" in
-      random) use_mac_pw=0 ;;
-      mac|mac-stdin) use_mac_pw=1 ;;
+      mac|mac-stdin)
+        if [ "$PW_MODE" = "mac-stdin" ]; then
+          if ! read_mac_password_stdin; then
+            echo ""
+            echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
+            exit 1
+          fi
+        else
+          echo "Monitor $NEXT_ID will use your Mac login password for '$NEW_USER'."
+          echo "(GhostDesk asks once and does not save it.)"
+          if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
+            echo ""
+            echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
+            exit 1
+          fi
+        fi
+        pw="$MAC_PASSWORD"
+        pw_is_mac=1
+        save_pw=1
+        _GD_ADMIN_PW="$pw"
+        ;;
+      random)
+        pw="$(generate_password)"
+        save_pw=1
+        ;;
       *)
-        if [ -t 0 ]; then use_mac_pw=1; else use_mac_pw=0; fi
+        pw="$(generate_password)"
+        save_pw=0
         ;;
     esac
-    if [ "$use_mac_pw" -eq 1 ]; then
-      if [ "$PW_MODE" = "mac-stdin" ]; then
-        if ! read_mac_password_stdin; then
-          echo ""
-          echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
-          exit 1
-        fi
-      else
-        if [ "$PW_MODE" = "auto" ]; then
-          echo "Monitor $NEXT_ID will use your Mac login password for '$NEW_USER'."
-          echo "(GhostDesk asks once and does not save it. Use --random-password for a separate password.)"
-        fi
-        if ! prompt_mac_password "Mac login password for '$LOGIN_USER' (hidden): "; then
-          echo ""
-          echo "Monitor $NEXT_ID ('$NAME_VAL') was not created. No files or accounts were changed."
-          exit 1
-        fi
-      fi
-      pw="$MAC_PASSWORD"
-      pw_is_mac=1
-      _GD_ADMIN_PW="$pw"
-    else
-      pw="$(generate_password)"
-    fi
   fi
 
   ensure_monitors_dir
@@ -1427,7 +1437,7 @@ cmd_monitor_create() {
     fi
   else
     echo "Using existing macOS account '$NEW_USER' for Monitor $NEXT_ID."
-    if [ -n "$sysadmin_bin" ] && [ ! -s "$NEW_DIR/login_password" ]; then
+    if [ "$NEEDS_PW" -eq 1 ]; then
       local reset_ok=0
       if [ "$pw_is_mac" -eq 1 ]; then
         PW_DIAG=""
@@ -1468,7 +1478,7 @@ EOF_DISP
   printf 'STOPPED\n' > "$NEW_DIR/jobs/default.state"
   chmod 666 "$NEW_DIR/display.env" "$NEW_DIR/worker.env" "$NEW_DIR/display_state" "$NEW_DIR/runner.log" "$NEW_DIR/state" "$NEW_DIR/jobs/default.log" "$NEW_DIR/jobs/default.state" 2>/dev/null || true
   chmod 644 "$NEW_DIR/monitor.env" 2>/dev/null || true
-  if [ "$CREATED_PW" -eq 1 ]; then
+  if [ "$CREATED_PW" -eq 1 ] && [ "$save_pw" -eq 1 ]; then
     if [ "$pw_is_mac" -eq 1 ]; then
       printf '%s\n' "$MAC_PW_MARKER" > "$NEW_DIR/login_password"
     else
@@ -1496,17 +1506,23 @@ EOF_DISP
   if [ -s "$NEW_DIR/login_password" ] && [ "$(cat "$NEW_DIR/login_password" 2>/dev/null)" = "$MAC_PW_MARKER" ]; then
     echo "  Login:       user '$NEW_USER', password: same as your Mac login password"
     echo "               (not saved; GhostDesk does not store your Mac password)"
-  elif [ "$CREATED_PW" -eq 1 ]; then
+  elif [ "$CREATED_PW" -eq 1 ] && [ "$save_pw" -eq 1 ]; then
     echo "  Login:       user '$NEW_USER', password: $pw"
     echo "               (saved in $NEW_DIR/login_password, mode 600)"
   elif [ -s "$NEW_DIR/login_password" ]; then
     echo "  Login:       user '$NEW_USER', password: $(cat "$NEW_DIR/login_password")"
   else
-    echo "  Login:       user '$NEW_USER' (password set when the account was created)"
+    echo "  Login:       user '$NEW_USER', password: not set"
+    echo "               Set one in the GhostDesk web app (More info > Login password) before signing in."
   fi
   echo ""
-  echo "Next: ghostdesk -m $NEXT_ID boot"
-  echo "      Sign in in the Screen Sharing window as '$NEW_USER', then run: ghostdesk -m $NEXT_ID hide"
+  if [ -s "$NEW_DIR/login_password" ]; then
+    echo "Next: ghostdesk -m $NEXT_ID boot"
+    echo "      Sign in in the Screen Sharing window as '$NEW_USER', then run: ghostdesk -m $NEXT_ID hide"
+  else
+    echo "Next: open the GhostDesk web app, select Monitor $NEXT_ID, open More info > Login password, and set one."
+    echo "      Then run 'ghostdesk -m $NEXT_ID boot' and sign in as '$NEW_USER'."
+  fi
   _GD_ADMIN_PW=""
 }
 
@@ -1626,7 +1642,7 @@ cmd_monitor_rename() {
 }
 
 cmd_monitor_password() {
-  local target="" reset=0 random=0 want_mac=0 mac_stdin=0 rebuild=0
+  local target="" reset=0 random=0 want_mac=0 mac_stdin=0 rebuild=0 clear=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --reset) reset=1; shift ;;
@@ -1634,9 +1650,11 @@ cmd_monitor_password() {
       --mac-password) want_mac=1; reset=1; shift ;;
       --mac-password-stdin) want_mac=1; mac_stdin=1; reset=1; shift ;;
       --rebuild-account) rebuild=1; reset=1; shift ;;
+      --clear) clear=1; shift ;;
       -h|--help)
-        echo "Usage: ghostdesk monitor password <ID> [--reset [--random | --rebuild-account]]"
+        echo "Usage: ghostdesk monitor password <ID> [--clear | --reset [--random | --rebuild-account]]"
         echo "  With no flags, show the monitor login password."
+        echo "  --clear            Remove the saved login password (set a new one in the web app settings)."
         echo "  --reset            Set it to your Mac login password (asks once, hidden input)."
         echo "  --reset --random   Set a new random password instead."
         echo "  --mac-password-stdin  Read the Mac login password from standard input (web app)."
@@ -1645,7 +1663,7 @@ cmd_monitor_password() {
         ;;
       -*) echo "Unknown option for 'monitor password': $1" >&2; exit 1 ;;
       *)
-        if [ -z "$target" ]; then target="$1"; shift; else echo "Usage: ghostdesk monitor password <ID> [--reset [--random | --rebuild-account]]" >&2; exit 1; fi
+        if [ -z "$target" ]; then target="$1"; shift; else echo "Usage: ghostdesk monitor password <ID> [--clear | --reset [--random | --rebuild-account]]" >&2; exit 1; fi
         ;;
     esac
   done
@@ -1657,9 +1675,13 @@ cmd_monitor_password() {
     echo "Error: choose either --random or --rebuild-account, not both." >&2
     exit 1
   fi
+  if [ "$clear" -eq 1 ] && [ "$reset" -eq 1 ]; then
+    echo "Error: choose either --clear or a password reset option, not both." >&2
+    exit 1
+  fi
   if [ -z "$target" ]; then
     local def="$(resolve_default_monitor)"
-    if monitor_exists "$def"; then target="$def"; else echo "Usage: ghostdesk monitor password <ID> [--reset [--random | --rebuild-account]]"; exit 1; fi
+    if monitor_exists "$def"; then target="$def"; else echo "Usage: ghostdesk monitor password <ID> [--clear | --reset [--random | --rebuild-account]]"; exit 1; fi
   fi
   local rid=""
   rid="$(resolve_monitor_spec "$target" 2>/dev/null || true)"
@@ -1667,6 +1689,12 @@ cmd_monitor_password() {
   if [ -z "$rid" ] || ! monitor_exists "$rid"; then echo "Unknown monitor '$target'. Run 'ghostdesk monitors'." >&2; exit 1; fi
   set_monitor_context "$rid"
   load_monitor
+  if [ "$clear" -eq 1 ]; then
+    rm -f "$LOGIN_PW_FILE" 2>/dev/null || priv rm -f "$LOGIN_PW_FILE" 2>/dev/null || true
+    echo "Cleared the saved login password for '$BG_USER' (Monitor $MONITOR_ID)."
+    echo "Set a new one in the GhostDesk web app (More info > Login password) before signing in."
+    return 0
+  fi
   if [ "$reset" -eq 1 ]; then
     local sysadmin_bin=""
     sysadmin_bin="$(command -v sysadminctl 2>/dev/null || true)"
@@ -1854,8 +1882,9 @@ Usage:
   ghostdesk monitor create [options]          Create the next virtual monitor (ID auto-increments)
   ghostdesk monitor remove <ID> [--delete-user]  Stop and delete a virtual monitor
   ghostdesk monitor rename <ID> "<new name>"  Give a monitor a custom name
-  ghostdesk monitor password <ID> [--reset [--random | --rebuild-account]]  Show or reset the login password
-                                              (--reset uses your Mac login password; --reset --random makes a new random one)
+  ghostdesk monitor password <ID> [--clear | --reset [--random | --rebuild-account]]  Show, clear or reset the login password
+                                              (--clear removes the saved password; --reset uses your Mac login password;
+                                              --reset --random makes a new random one)
   ghostdesk monitor repair <ID>               Re-apply permissions, access groups and LaunchAgent
 
 Options for plan / create:
@@ -1864,8 +1893,10 @@ Options for plan / create:
   --profile <light|standard|heavy>  Workload tier (default: standard)
   --name "<label>"            Custom name for the monitor
   --random-password           Make a separate random password for the monitor account (saved in login_password)
-                              Without this flag, create asks once for your Mac login password (hidden) and does not save it.
-                              With no terminal attached (scripts, web app), create makes a random password unless told otherwise.
+  --mac-password              Use your Mac login password (asks once, hidden; not saved)
+  --mac-password-stdin        Read your Mac login password from standard input (web app)
+                              By default, create sets no saved login password. Set one in the GhostDesk web app
+                              (select the monitor, open More info > Login password) before signing in.
 
 Monitor IDs auto-increment (1, 2, 3, ... N) with no software cap. The RAM gate refuses
 any create/boot that would exceed safe available RAM or when memory pressure >= WARN.
@@ -1965,10 +1996,10 @@ Monitors & Web App:
                                           Pre-flight RAM calculation (no changes; exit 1 if it does not fit)
   monitor create [--resolution ...] [--hidpi] [--profile ...] [--name "<label>"] [--random-password]
                                           Create the next virtual monitor (ID auto-increments; RAM-gated).
-                                          In a Terminal it uses your Mac login password (asks once, hidden).
+                                          By default no login password is saved; set one in the web app settings.
   monitor remove <ID> [--delete-user]     Stop jobs, remove tunnel/LaunchAgent/state; never touches Monitor 0
   monitor rename <ID> "<new name>"        Name or rename a monitor
-  monitor password <ID> [--reset [--random | --rebuild-account]]  Show or reset the login password (Mac password by default)
+  monitor password <ID> [--clear | --reset [--random | --rebuild-account]]  Show, clear or reset the login password
   monitor repair <ID>                     Re-apply permissions, access groups and LaunchAgent
   use <ID|name>                           Set the default monitor for terminal commands
   boot-all [--hide] | shutdown-all        Boot or stop every virtual monitor
@@ -1978,7 +2009,7 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   status [--json]                         Show monitor, display, jobs, viewer, tunnel, sleep guard & RAM
   boot [--hide]                           RAM-gate, boot monitor + tunnel + sleep guard (alias: desktop)
   hide                                    Hide viewers completely (zero windows, zero throttling)
-  view                                    Bring the monitor's viewer window on screen
+  view                                    Show the online monitor's separate viewer window (never mirrors your screen)
   peek [--open] [out.png]                 Snap a headless PNG screenshot of the monitor
   record [seconds] [--open] [out.mov]     Record a headless .mov video of the monitor (default 10s)
   resolution [WxH|preset] [--hidpi]       View or hot-swap virtual monitor size (1080p, 1440p, 4k, ultrawide, WxH)
@@ -2077,7 +2108,15 @@ case "${1:-}" in
     shift 2>/dev/null || true
     HIDE_BOOT=0
     [ "${1:-}" = "--hide" ] && HIDE_BOOT=1
-    if ! runner_alive; then
+    WAS_ONLINE=0
+    if runner_alive; then
+      WAS_ONLINE=1
+    else
+      if ! login_password_is_set; then
+        echo "Monitor $MONITOR_ID ('$MONITOR_NAME') has no login password set."
+        echo "Open the GhostDesk web app, select Monitor $MONITOR_ID, open More info > Login password, and set one before signing in."
+        exit 1
+      fi
       require_python
       "$PYTHON_BIN" "$RAM_GUARD" plan --global-dir "$GLOBAL_DIR" --monitor "$MONITOR_ID"
       if [ $? -ne 0 ]; then
@@ -2089,11 +2128,18 @@ case "${1:-}" in
     ensure_services || exit 1
     ensure_tunnel_and_awake || exit 1
     open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open -g "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
-    echo "Connected separate monitor $MONITOR_ID ('$MONITOR_NAME') for '$BG_USER'."
-    if login_password_is_mac; then
-      echo "First-time prompt: sign in as '$BG_USER' with your Mac login password."
+    if [ "$WAS_ONLINE" -eq 1 ]; then
+      echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER')."
     else
-      echo "First-time prompt: sign in as '$BG_USER' (password: ghostdesk monitor password $MONITOR_ID)."
+      echo "Connected separate monitor $MONITOR_ID ('$MONITOR_NAME') for '$BG_USER'."
+      if login_password_is_mac; then
+        echo "First-time prompt: sign in as '$BG_USER' with your Mac login password."
+      elif login_password_is_set; then
+        echo "First-time prompt: sign in as '$BG_USER' (password: ghostdesk monitor password $MONITOR_ID)."
+      else
+        echo "First-time prompt: sign in as '$BG_USER'."
+      fi
+      echo "If Screen Sharing asks to share the display or log in, choose 'Log In' as '$BG_USER' so you get a separate window, not a mirror of your own screen."
     fi
     wait_for_runner_or_diagnose 60 || exit 1
     if [ "$HIDE_BOOT" -eq 1 ]; then
@@ -2105,11 +2151,16 @@ case "${1:-}" in
     ;;
 
   view)
+    if ! runner_alive; then
+      echo "Monitor $MONITOR_ID ('$MONITOR_NAME') is offline. Run 'ghostdesk -m $MONITOR_ID boot' and sign in as '$BG_USER' first."
+      echo "GhostDesk will not open a mirror of your own screen."
+      exit 1
+    fi
     ensure_services || exit 1
     ensure_tunnel_and_awake || exit 1
     open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
     run_osascript 4 -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
-    echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER')."
+    echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER') in its own window."
     ;;
 
   hide)

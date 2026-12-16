@@ -90,6 +90,7 @@
             </label>
             <div class="password-actions">
               <button id="btn-password" class="btn btn-small" type="button">Change password</button>
+              <button id="btn-clear-password" class="btn btn-small" type="button" hidden>Clear saved password</button>
               <button id="btn-rebuild" class="btn btn-small btn-danger" type="button" hidden>Rebuild monitor account…</button>
             </div>
             <div id="password-result" class="create-result" hidden></div>
@@ -148,17 +149,9 @@
           <span>Custom size</span>
           <input id="add-custom-res" class="text-input" type="text" maxlength="12" placeholder="e.g. 1600x900" autocomplete="off">
         </label>
-        <label class="field" id="add-macpw-field">
-          <span>Mac login password <em>not saved</em></span>
-          <input id="add-macpw" class="text-input" type="password" maxlength="1024" autocomplete="off" aria-describedby="add-macpw-hint" placeholder="Your Mac login password">
-          <small id="add-macpw-hint" class="field-hint">GhostDesk uses it once to give this monitor the same login password. It does not save it.</small>
-        </label>
+        <p class="field-hint">No login password is set by default. After creation, open <strong>More info → Login password</strong> to set one before signing in.</p>
         <details class="advanced">
           <summary>More options</summary>
-          <label class="check-field">
-            <input id="add-randompw" type="checkbox">
-            <span>Generate a separate password for this monitor</span>
-          </label>
           <label class="check-field">
             <input id="add-hidpi" type="checkbox">
             <span>Sharper text (HiDPI). This uses more memory.</span>

@@ -24,12 +24,12 @@ Each monitor gets:
 | Property | Value |
 | :--- | :--- |
 | ID | auto-increment `1, 2, 3, …` (no software cap) |
-| Account | `ghostdesk<ID>` (uses your Mac login password by default, not stored; or a random password in `monitors/m<ID>/login_password`, mode 600). Change it in the web app: More info → Login password (or `ghostdesk monitor password <ID> --reset`) |
+| Account | `ghostdesk<ID>` (no saved login password by default). Set one in the web app: More info → Login password (Mac login password used once and not stored, or a random password saved in `monitors/m<ID>/login_password`, mode 600). Clear it there or with `ghostdesk monitor password <ID> --clear` |
 | Name / Label | `--name` or `monitor rename`; default `Monitor <ID>` |
 | Tunnel port | first free port from `5900 + ID` upward |
 | LaunchAgent | `/Users/ghostdesk<ID>/Library/LaunchAgents/com.ghostdesk.runner.plist` with argument `m<ID>`, `LimitLoadToSessionType = Aqua` |
-| State | `/Users/Shared/ghostdesk/monitors/m<ID>/` — `monitor.env`, `display.env`, `display_state`, `vdisplay.pid`, `runner.pid`, `worker.env`, `login_password`, `queue/`, `jobs/`, `workspace/`, `runner.log` |
-| Viewer | independent `Screen Sharing` client on `vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>` |
+| State | `/Users/Shared/ghostdesk/monitors/m<ID>/` — `monitor.env`, `display.env`, `display_state`, `vdisplay.pid`, `runner.pid`, `worker.env`, `login_password` (optional), `queue/`, `jobs/`, `workspace/`, `runner.log` |
+| Viewer | separate `Screen Sharing` client on `vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>` for the monitor's own session (not a mirror of the host). `view` opens it only while the monitor is online; if Screen Sharing asks, choose **Log In** as `ghostdesk<ID>` |
 
 ## Naming and selecting
 
@@ -49,7 +49,7 @@ ghostdesk monitors                   # list all, current default marked
 ## Isolation guarantees
 
 - Separate local macOS users and separate Aqua `WindowServer` sessions.
-- Primary home folder locked to `700`; each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `monitor.env`, `display.env` and `login_password` are never writable by the monitor user. `login_password` holds only a random password or the marker `__MAC_LOGIN_PASSWORD__`; the Mac login password is never stored.
+- Primary home folder locked to `700`; each monitor folder is host-owned (`1700`, sticky) with least-privilege ACLs: the monitor user can read `monitor.env`/`display.env` and write only `workspace/`, `jobs/`, `queue/` and runtime state files. `monitor.env`, `display.env` and `login_password` are never writable by the monitor user. `login_password` is optional and holds only a random password or the marker `__MAC_LOGIN_PASSWORD__`; the Mac login password is never stored.
 - Shared loopback ports: bind jobs to free ports (`4100–4999` or port `0`).
 - Separate clipboards (`clip-set`/`clip-get`) and env files (`worker.env`).
 - Separate browser profiles, Dock, Cmd+Tab switcher and windows per monitor.
@@ -57,7 +57,7 @@ ghostdesk monitors                   # list all, current default marked
 
 ## Viewer hotkey and clicks
 
-- **F9** hides the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. The host helper is installed by `./install.sh` (`com.ghostdesk.hotkey`). If F9 is a media key on your keyboard, enable standard function keys or press **Fn+F9**.
+- **F9** hides the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. It hides only the viewer window; monitor jobs and processes keep running. The host helper is installed by `./install.sh` (`com.ghostdesk.hotkey`). If F9 is a media key on your keyboard, enable standard function keys or press **Fn+F9**.
 - A macro that runs in your own login session clicks your own screen. Run it inside the monitor (`ghostdesk -m <ID> exec "..."`) or use `ghostdesk -m <ID> click X Y` (no coordinates clicks at the monitor's current cursor). The click helper runs inside the monitor's Aqua session and may need Post Event/Accessibility permission there.
 
 ## Legacy data

@@ -10,9 +10,9 @@ Browsing is read-only. Explicit buttons run these CLI actions:
   - Start / Open screen / Hide screen / Stop; Make default, Rename and Remove in More info
   - Create monitor (strictly gated by ``ghostdesk monitor plan/create``; there is no
     force option); the RAM check runs automatically and returns plain-language
-    summaries from ``describe_plan_short`` plus structured plan JSON. The create
-    form can pass the user's Mac login password (sent to the CLI on stdin only,
-    never logged or stored) so the new monitor account uses the same password.
+    summaries from ``describe_plan_short`` plus structured plan JSON. New monitors
+    have no saved login password by default; set one in More info > Login password
+    before signing in.
 
 The server binds 127.0.0.1 and requires a per-run token for the dashboard,
 API reads, previews and actions. The token is written to a 0600 file in the
@@ -937,6 +937,15 @@ class MonitorService:
             return 404, {"ok": False, "error": "Unknown monitor"}
         payload = payload or {}
         if action == "set_password":
+            if payload.get("clear"):
+                proc = self._run_cli(["monitor", "password", str(mid), "--clear"], timeout=60.0)
+                out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
+                if proc.returncode != 0:
+                    message = out or f"ghostdesk monitor password exited with {proc.returncode}"
+                    log_ui_error(f"password clear failed for Monitor {mid}: {message.replace(chr(10), ' | ')[:600]}")
+                    return 500, {"ok": False, "error": message[-1200:], "friendly": summarize_cli_error(message)}
+                self._invalidate(mid)
+                return 200, {"ok": True, "message": out[-1200:], "password_mode": "none"}
             random_pw = bool(payload.get("random"))
             rebuild = bool(payload.get("rebuild")) and not random_pw
             mac_password = payload.get("mac_password")
@@ -1074,28 +1083,16 @@ class MonitorService:
                 return 400, {"ok": False, "error": "Invalid profile. Use light, standard, or heavy."}
             hidpi = bool(payload.get("hidpi"))
             name = clean_name(payload.get("name"))
-            mac_password = payload.get("mac_password")
-            pw_error = mac_password_error(mac_password)
-            if pw_error:
-                return 400, {"ok": False, "error": pw_error, "friendly": pw_error}
-            use_mac_password = isinstance(mac_password, str) and mac_password != ""
             args = ["monitor", "create", "--resolution", resolution, "--profile", profile]
             if hidpi:
                 args.append("--hidpi")
             if name:
                 args += ["--name", name]
-            if use_mac_password:
-                proc = self._run_cli_with_password(args, mac_password, timeout=240.0)
-            else:
-                proc = self._run_cli_elevated(args, timeout=240.0)
+            proc = self._run_cli_elevated(args, timeout=240.0)
             out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr and proc.stderr.strip() else "")).strip()
             if proc.returncode != 0:
                 message = out or f"ghostdesk monitor create exited with {proc.returncode}"
                 low = message.lower()
-                if use_mac_password:
-                    failure = mac_password_failure(message, "Enter your Mac login password, or choose a separate password.")
-                    if failure:
-                        return failure
                 friendly = summarize_cli_error(message)
                 if "refused:" in low:
                     plan_args = ["monitor", "plan", "--resolution", resolution, "--profile", profile]
@@ -1106,18 +1103,6 @@ class MonitorService:
                     if "fits" in plan_data and not plan_data.get("fits"):
                         friendly = describe_plan_short(plan_data)
                     return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
-                if use_mac_password:
-                    details = sanitize_mac_details(message, mac_password) or f"ghostdesk monitor create exited with code {proc.returncode}."
-                    log_ui_error(f"monitor creation failed: {details.replace(chr(10), ' | ')[:800]}")
-                    # Return only sanitized details: sysadminctl output must never include the Mac password.
-                    friendly = "GhostDesk could not create the monitor. See the details below."
-                    if proc.returncode == 124:
-                        friendly = "GhostDesk did not finish in time. Check for a macOS prompt, then try again."
-                    return 500, {
-                        "ok": False,
-                        "error": details,
-                        "friendly": friendly,
-                    }
                 log_ui_error(f"monitor creation failed: {message.replace(chr(10), ' | ')[:600]}")
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
             self._invalidate(0)
