@@ -11,11 +11,12 @@ GhostDesk turns one Mac into a multi-monitor command center: **Monitor 0 is your
 - **Strict live-RAM gate.** Before creating or booting a monitor, GhostDesk reads real host telemetry and refuses with exit code `1` when the monitor would not fit, or when kernel memory pressure is `WARN`/`CRITICAL`. **There is no `--force` flag.**
 - **Named monitors.** `--name "Build box"`, `monitor rename`, or rename right in the web app. `-m` accepts an ID, `m<ID>`, or a name.
 - **Dedicated web app.** `ghostdesk ui` (or **GhostDesk Sessions.app**) opens a local, token-protected dashboard with live previews, live/reserved RAM per monitor, RAM bar, Start/Stop/Hide/Rename/Remove, and a RAM-gated "Add monitor" dialog.
+- **F9 hide/show.** The installer adds a small host helper: press **F9** to hide the Screen Sharing viewer without moving the mouse, and press **F9** again to bring it back. If F9 is a media key on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* or press **Fn+F9**.
 
 ## Requirements
 
 - macOS 12+ (Apple Silicon or Intel).
-- Xcode Command Line Tools (`xcode-select --install`) for Python 3 (required by the RAM guard and web app) and for the optional native `vdisplay` binary and native app shell.
+- Xcode Command Line Tools (`xcode-select --install`) for Python 3 (required by the RAM guard and web app) and for the native `vdisplay`, F9 hotkey, monitor click helpers and native app shell.
 - Remote Login (SSH) and Screen Sharing enabled in **System Settings → General → Sharing**.
 - An admin password for creating each monitor's isolated macOS account (sudo in Terminal, or the standard macOS admin prompt from the web app).
 
@@ -30,11 +31,11 @@ cd ghostdesk
 The installer:
 
 1. Installs the shared runtime (`bin/ghostdesk`, `runner.sh`, `bin/ram_guard.py`), the web app (`ui/`) and examples under `/Users/Shared/ghostdesk/`.
-2. Compiles `src/vdisplay.m` (when `clang` is available) and installs the **GhostDesk Sessions.app** wrapper.
+2. Compiles `src/vdisplay.m`, `src/hotkey.m` (F9 viewer toggle) and `src/gclick.m` (monitor click helper) when `clang` is available, installs the F9 LaunchAgent, and installs the **GhostDesk Sessions.app** wrapper.
 3. Creates the passwordless loopback SSH tunnel key.
 4. Locks your primary home folder to `700` so isolated accounts cannot read it.
 5. Creates **Monitor 1** through the RAM-gated CLI (`ghostdesk monitor create`). In a Terminal it asks once for your Mac login password (hidden, not saved) and uses it for the new monitor login.
-6. On updates, stops any old web app server so the updated server code is used, and tells you how to switch existing monitors that still have their own password to your Mac login password in the web app.
+6. On updates, stops any old web app server and reloads the F9 hotkey helper so the updated code is used, and tells you how to switch existing monitors that still have their own password to your Mac login password in the web app.
 
 Options: `./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name "<label>"] [--no-create] [--non-interactive]`. `--non-interactive` skips prompts and makes a random monitor password.
 
@@ -50,6 +51,7 @@ ghostdesk -m 1 boot                    # RAM gate + tunnel + Screen Sharing view
 ghostdesk monitor password 1           # shows which password ghostdesk1 uses
 ghostdesk -m 1 hide                    # invisible after sign-in
 ghostdesk -m 1 exec "uname -a"
+ghostdesk -m 1 click 640 360          # click inside the monitor, not on your own screen
 ghostdesk monitor rename 1 "General"
 ghostdesk use "General"                # default target for commands without -m
 ghostdesk ui                           # web app at http://127.0.0.1:4780/
@@ -163,6 +165,7 @@ Target any virtual monitor with `-m <ID|name>` (default: `default_monitor`, else
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM) |
 | `open-app "<App>" [args…]` | Launch a GUI app inside the monitor |
 | `exec "<cmd>"` | Synchronous command inside the monitor (up to 10 minutes) |
+| `click [x y] [--button left\|right\|middle] [--double] [--count N] [--delay ms]` | Click inside the monitor's own screen (no `x y`: click at the monitor's current cursor) |
 | `set-cmd [--job <n>] "<cmd>"`, `start`, `stop [--all]`, `restart`, `jobs`, `logs [--recent\|--clear]` | Background job supervisor |
 | `push <path> [subpath]`, `pull <rel> [dest]` | Move files into/out of the monitor workspace |
 | `clip-set "<text>"`, `clip-get` | Monitor's isolated clipboard |
@@ -190,7 +193,7 @@ open -a "GhostDesk Sessions" # native WKWebView shell when compiled, else browse
 
 ```text
 /Users/Shared/ghostdesk/
-├── bin/ghostdesk, bin/ram_guard.py, bin/vdisplay (optional)
+├── bin/ghostdesk, bin/ram_guard.py, bin/vdisplay, bin/gclick, bin/ghostdesk-hotkey (native helpers optional)
 ├── runner.sh
 ├── ui/ (session_ui_server.py, index.html, app.js, style.css, assets/)
 ├── examples/
@@ -225,6 +228,8 @@ See [SECURITY.md](SECURITY.md) for details.
 - **Create or boot refused** — read the `REFUSED` line and the `What to do` steps. If memory pressure is `WARN`/`CRITICAL`, close apps or wait (GhostDesk starts new monitors only when pressure returns to `NORMAL`). If RAM is short, pick a smaller `--resolution`, use `--profile light`, or stop a running monitor. The check prints `Needs`, `Safe to use` and options that fit right now.
 - **Change or forgot a monitor's login password** — open the GhostDesk web app, select the monitor, open **More info → Login password**, enter your Mac login password, and press **Change password** (or tick *Generate a new separate password instead*). This is the normal way to move an older monitor to your Mac login password. GhostDesk verifies the new password and shows password-free details if macOS still refuses it. If the monitor account itself is damaged, press **Rebuild monitor account…** and confirm. `ghostdesk monitor password <ID>` shows the saved password or says it is your Mac login password; the CLI `--reset`, `--reset --random` and `--reset --rebuild-account` forms remain available.
 - **Your Mac password is refused in Screen Sharing** — set the password again in the web app, stop the monitor, start it again, and sign in as `ghostdesk<ID>` (not your own account name) with your Mac login password. If it still fails, run `ghostdesk monitor repair <ID>` in Terminal to re-add the Screen Sharing access group.
+- **F9 does nothing** — run `ghostdesk doctor` and re-run `./install.sh` to compile and install the F9 helper. If F9 controls media playback, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**. Check `/tmp/ghostdesk-hotkey.log` for helper messages.
+- **Macro clicks land on your own screen** — a macro running in your own login session clicks your own screen. Run the macro inside the monitor (`ghostdesk -m <ID> exec "..."`) or use `ghostdesk -m <ID> click X Y` (with no coordinates it clicks at the monitor's current cursor). The first time, grant Post Event/Accessibility permission to `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> exec "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"`).
 - **Preview unavailable** — grant Screen Recording to `/bin/zsh` inside that monitor's user session, or check `ghostdesk -m <ID> logs`.
 
 ## Development & checks
@@ -234,9 +239,11 @@ for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.
 python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
 node --check ui/app.js
 clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay   # macOS + CLT
+clang -O2 -fobjc-arc -framework Cocoa -framework Carbon src/hotkey.m -o /tmp/ghostdesk-hotkey
+clang -O2 -framework CoreGraphics -framework ApplicationServices src/gclick.m -o /tmp/gclick
 ```
 
-On Linux (CI/dev VM) the shell scripts, RAM guard, web server and CLI logic can be tested with fake `sysctl`/`vm_stat`/`ps`/`stat`/`vdisplay`/`sysadminctl` binaries in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides; macOS-only parts (LaunchAgent Aqua sessions, Screen Sharing, `CGVirtualDisplay`, native app) need a real Mac.
+On Linux (CI/dev VM) the shell scripts, RAM guard, web server and CLI logic can be tested with fake `sysctl`/`vm_stat`/`ps`/`stat`/`vdisplay`/`sysadminctl` binaries in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides; macOS-only parts (LaunchAgent Aqua sessions, Screen Sharing, `CGVirtualDisplay`, F9 hotkey, monitor click helper, native app) need a real Mac.
 
 ## Docs
 

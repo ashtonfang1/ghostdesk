@@ -188,10 +188,87 @@ if command -v clang >/dev/null 2>&1 && xcrun --show-sdk-path >/dev/null 2>&1; th
   else
     echo "Note: Could not compile vdisplay.m; falling back to built-in macOS session virtual display."
   fi
+  echo "Compiling GhostDesk F9 viewer hotkey helper..."
+  if sudo clang -O2 -fobjc-arc -framework Cocoa -framework Carbon \
+    "$REPO_DIR/src/hotkey.m" -o "$GLOBAL_DIR/bin/ghostdesk-hotkey" 2>/dev/null; then
+    sudo chmod 755 "$GLOBAL_DIR/bin/ghostdesk-hotkey"
+    echo "Compiled F9 viewer hotkey helper successfully."
+  else
+    echo "Note: Could not compile hotkey.m; F9 viewer toggle will not be installed."
+  fi
+  echo "Compiling GhostDesk monitor click helper (gclick)..."
+  if sudo clang -O2 -framework CoreGraphics -framework ApplicationServices \
+    "$REPO_DIR/src/gclick.m" -o "$GLOBAL_DIR/bin/gclick" 2>/dev/null; then
+    sudo chmod 755 "$GLOBAL_DIR/bin/gclick"
+    echo "Compiled monitor click helper successfully."
+  else
+    echo "Note: Could not compile gclick.m; 'ghostdesk click' will not work."
+  fi
 else
   echo "Note: Xcode Command Line Tools not detected; using built-in macOS session virtual display."
-  echo "      (Optional: run 'xcode-select --install' and re-run ./install.sh for custom virtual monitor resolutions.)"
+  echo "      F9 viewer toggle and 'ghostdesk click' also need Xcode CLT: run 'xcode-select --install' and re-run ./install.sh."
 fi
+
+install_hotkey_agent() {
+  local plist="$HOME/Library/LaunchAgents/com.ghostdesk.hotkey.plist"
+  local helper="$GLOBAL_DIR/bin/ghostdesk-hotkey"
+  local lc="$(command -v launchctl 2>/dev/null || true)"
+  [ -z "$lc" ] && [ -x /bin/launchctl ] && lc=/bin/launchctl
+  if [ ! -x "$helper" ]; then
+    if [ -n "$lc" ]; then
+      "$lc" bootout "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
+    fi
+    rm -f "$plist"
+    echo "Note: F9 viewer toggle helper is not installed (compile failed or Xcode Command Line Tools missing)."
+    return 0
+  fi
+  mkdir -p "$HOME/Library/LaunchAgents"
+  if [ -n "$lc" ]; then
+    "$lc" bootout "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
+  fi
+  cat > "$plist" << EOF_HOTKEY_PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.ghostdesk.hotkey</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$helper</string>
+    <string>--cli</string>
+    <string>$GLOBAL_DIR/bin/ghostdesk</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>StandardOutPath</key>
+  <string>/tmp/ghostdesk-hotkey.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/ghostdesk-hotkey.log</string>
+</dict>
+</plist>
+EOF_HOTKEY_PLIST
+  chmod 644 "$plist"
+  if [ -n "$lc" ]; then
+    if ! "$lc" bootstrap "gui/$(id -u)" "$plist" >/dev/null 2>&1; then
+      "$lc" load -w "$plist" >/dev/null 2>&1 || "$lc" kickstart -k "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
+    fi
+  fi
+  echo "Installed F9 viewer toggle LaunchAgent (hide/show Screen Sharing)."
+}
+install_hotkey_agent
 
 echo "Configuring passwordless loopback SSH tunnel key..."
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
@@ -369,5 +446,6 @@ echo "  1. source ~/.zshrc"
 echo "  2. ghostdesk -m 1 boot        Sign in as ghostdesk1 with your Mac login password"
 echo "  3. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "  4. ghostdesk ui               Open the GhostDesk web app (or open -a 'GhostDesk Sessions')"
+echo "     F9 hides/shows the GhostDesk viewer (installed by this script)."
 echo "  5. ghostdesk monitor create --resolution 1080p --profile light --name \"Scratch\""
 echo "     IDs auto-increment (1, 2, 3, ... N) with no software cap; the RAM gate keeps your Mac safe."

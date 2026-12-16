@@ -129,6 +129,7 @@ Running monitors and pending reserve are printed only when they are not zero. `-
 | `shutdown` | Stop jobs, tunnel, sleep guard and the monitor's Aqua session (frees RAM). |
 | `open-app "<App>" [args...]` | Open a GUI app inside the monitor. |
 | `exec "<cmd>"` | Run a synchronous command inside the monitor (≤10 min). |
+| `click [x y] [--button left\|right\|middle] [--double] [--count N] [--delay ms]` | Click inside the monitor's own screen. With no `x y`, clicks at the monitor's current cursor. Use this (or run the macro inside the monitor) instead of a host-level click macro. |
 | `set-cmd [--job <name>] "<cmd>"` | Set the default workload command or a named job. |
 | `start [--job <name>] ["<cmd>"]` | Start a job (continuous, supervised). |
 | `stop [--job <name>\|--all]` | Stop a job or all jobs. |
@@ -152,6 +153,8 @@ ghostdesk monitors
 # Work inside a monitor by name
 ghostdesk -m "Build box" boot --hide
 ghostdesk -m "Build box" exec "sw_vers && pwd"
+ghostdesk -m "Build box" click 640 360
+ghostdesk -m "Build box" click --double 640 360
 ghostdesk -m "Build box" push ./project app
 ghostdesk -m "Build box" start --job dev "cd ~/workspace/app && npm run dev"
 ghostdesk -m "Build box" logs --job dev --recent
@@ -173,6 +176,14 @@ open -a "GhostDesk Sessions"    # optional native WKWebView shell
 ```
 
 The web app shows Monitor 0 (read-only *Your desktop*) and every virtual monitor with live previews, a Memory panel, Start/Open screen, Hide screen, Stop, *More info* (rename, details, Login password, jobs when present, Make default, Remove), and a RAM-gated Add monitor dialog with a plain-language fits/refused message (Details shows the raw numbers). The dialog asks for your Mac login password (not saved) so the new monitor uses the same login; *More options → Generate a separate password* makes a random one instead. *More info → Login password* changes an existing monitor's password; the default is your Mac login password, with an option to generate a new separate password.
+
+## Viewer hotkey (F9)
+
+`./install.sh` compiles `src/hotkey.m` and installs the host LaunchAgent `com.ghostdesk.hotkey`. Press **F9** to hide the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. If no viewer is open, F9 runs `ghostdesk view` for the default monitor. If F9 controls media playback on your keyboard, enable *Use F1, F2, etc. keys as standard function keys* in System Settings → Keyboard, or press **Fn+F9**. Check `ghostdesk doctor` or `/tmp/ghostdesk-hotkey.log` if F9 does not respond.
+
+## Macro clicks
+
+A macro that runs in your own login session sends clicks to your own screen. To click inside a GhostDesk monitor, run the macro inside that monitor (`ghostdesk -m <ID> exec "..."`) or call `ghostdesk -m <ID> click X Y`. The first click may need Post Event/Accessibility permission for `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session (System Settings → Privacy & Security → Accessibility; open it with `ghostdesk -m <ID> exec "open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'"`).
 
 ## Exit codes
 

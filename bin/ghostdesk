@@ -1889,6 +1889,20 @@ cmd_doctor() {
   else
     echo "[INFO] Native vdisplay binary not compiled (optional; uses macOS built-in virtual display)"
   fi
+  if [ -x "$GLOBAL_DIR/bin/ghostdesk-hotkey" ]; then
+    if pgrep -f "bin/ghostdesk-hotkey" >/dev/null 2>&1; then
+      echo "[OK]   F9 viewer toggle helper is running"
+    else
+      echo "[WARN] F9 viewer toggle helper is not running (re-run ./install.sh or launchctl kickstart -k gui/$(id -u)/com.ghostdesk.hotkey)"
+    fi
+  else
+    echo "[INFO] F9 viewer toggle helper not compiled (re-run ./install.sh with Xcode CLT)"
+  fi
+  if [ -x "$GLOBAL_DIR/bin/gclick" ]; then
+    echo "[OK]   Monitor click helper compiled ($GLOBAL_DIR/bin/gclick)"
+  else
+    echo "[INFO] Monitor click helper not compiled (re-run ./install.sh with Xcode CLT)"
+  fi
   nc -z localhost 22 >/dev/null 2>&1 && echo "[OK]   Remote Login (SSH port 22) is ON" || echo "[FAIL] Remote Login (SSH port 22) is OFF"
   nc -z localhost 5900 >/dev/null 2>&1 && echo "[OK]   Screen Sharing (port 5900) is ON" || echo "[FAIL] Screen Sharing (port 5900) is OFF"
   if [ -f "$KEY_PATH" ] && ssh -i "$KEY_PATH" -o BatchMode=yes -o StrictHostKeyChecking=accept-new localhost true >/dev/null 2>&1; then
@@ -1971,6 +1985,8 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
   exec "<command>"                        Run a synchronous shell/GUI command inside the monitor (up to 10 min)
+  click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]
+                                          Click inside the monitor's own screen (default: current cursor)
   set-cmd [--job <name>] "<command>"      Set command for the default workload or a named job
   start [--job <name>] ["<command>"]      Start a continuous job on the monitor
   stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing GUI apps
@@ -2272,6 +2288,145 @@ EOF_DENV
     [ -f "$OUT_FILE" ] && cat "$OUT_FILE"
     EXIT_CODE="$(cat "$DONE_FILE" 2>/dev/null || echo 0)"
     rm -f "$OUT_FILE" "$DONE_FILE" 2>/dev/null || true
+    exit "$EXIT_CODE"
+    ;;
+
+  click)
+    shift
+    CLICK_BUTTON="left"
+    CLICK_COUNT=1
+    CLICK_DELAY=80
+    CLICK_X=""
+    CLICK_Y=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --button)
+          if [ $# -lt 2 ]; then
+            echo "Usage: ghostdesk click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+            exit 1
+          fi
+          CLICK_BUTTON="$2"
+          shift 2
+          ;;
+        --double)
+          CLICK_COUNT=2
+          shift
+          ;;
+        --count)
+          if [ $# -lt 2 ]; then
+            echo "Usage: ghostdesk click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+            exit 1
+          fi
+          CLICK_COUNT="$2"
+          shift 2
+          ;;
+        --delay)
+          if [ $# -lt 2 ]; then
+            echo "Usage: ghostdesk click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+            exit 1
+          fi
+          CLICK_DELAY="$2"
+          shift 2
+          ;;
+        --help|-h)
+          echo "Usage: ghostdesk -m <ID> click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+          echo "Clicks inside the GhostDesk monitor's own screen, not your main screen."
+          echo "With no x y, clicks at the monitor's current cursor position."
+          exit 0
+          ;;
+        -*)
+          echo "Unknown option: $1"
+          exit 1
+          ;;
+        *)
+          if [ -z "$CLICK_X" ]; then
+            CLICK_X="$1"
+          elif [ -z "$CLICK_Y" ]; then
+            CLICK_Y="$1"
+          else
+            echo "Too many arguments. Usage: ghostdesk click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+            exit 1
+          fi
+          shift
+          ;;
+      esac
+    done
+    case "$CLICK_BUTTON" in
+      left|right|middle) ;;
+      *) echo "Invalid button '$CLICK_BUTTON' (use left, right, or middle)."; exit 1 ;;
+    esac
+    if ! [[ "$CLICK_COUNT" == <-> ]]; then
+      echo "Invalid count '$CLICK_COUNT' (use 1-20)."
+      exit 1
+    fi
+    CLICK_COUNT=$((10#$CLICK_COUNT))
+    if [ "$CLICK_COUNT" -lt 1 ] || [ "$CLICK_COUNT" -gt 20 ]; then
+      echo "Invalid count '$CLICK_COUNT' (use 1-20)."
+      exit 1
+    fi
+    if ! [[ "$CLICK_DELAY" == <-> ]]; then
+      echo "Invalid delay '$CLICK_DELAY' (use 0-5000 ms)."
+      exit 1
+    fi
+    CLICK_DELAY=$((10#$CLICK_DELAY))
+    if [ "$CLICK_DELAY" -lt 0 ] || [ "$CLICK_DELAY" -gt 5000 ]; then
+      echo "Invalid delay '$CLICK_DELAY' (use 0-5000 ms)."
+      exit 1
+    fi
+    if [ -n "$CLICK_X" ] || [ -n "$CLICK_Y" ]; then
+      if [ -z "$CLICK_X" ] || [ -z "$CLICK_Y" ]; then
+        echo "Usage: ghostdesk click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]"
+        exit 1
+      fi
+      if ! [[ "$CLICK_X" == <-> || "$CLICK_X" == <->.<-> ]]; then
+        echo "Invalid x coordinate '$CLICK_X'. Use a non-negative number."
+        exit 1
+      fi
+      if ! [[ "$CLICK_Y" == <-> || "$CLICK_Y" == <->.<-> ]]; then
+        echo "Invalid y coordinate '$CLICK_Y'. Use a non-negative number."
+        exit 1
+      fi
+    fi
+    if ! runner_alive; then
+      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
+      exit 1
+    fi
+    GCLICK_BIN="$GLOBAL_DIR/bin/gclick"
+    if [ ! -x "$GCLICK_BIN" ]; then
+      echo "Monitor click helper is not installed. Re-run ./install.sh (needs Xcode Command Line Tools)."
+      exit 1
+    fi
+    CLICK_CMD="$(printf '%q' "$GCLICK_BIN") --button $(printf '%q' "$CLICK_BUTTON") --count $(printf '%q' "$CLICK_COUNT") --delay $(printf '%q' "$CLICK_DELAY")"
+    if [ -n "$CLICK_X" ]; then
+      CLICK_CMD="$CLICK_CMD $(printf '%q' "$CLICK_X") $(printf '%q' "$CLICK_Y")"
+    fi
+    REQ_ID="$(date +%s)_$$_$RANDOM"
+    OUT_FILE="$CTL_DIR/exec_${REQ_ID}.out"
+    DONE_FILE="$CTL_DIR/exec_${REQ_ID}.done"
+    rm -f "$DONE_FILE" "$OUT_FILE" 2>/dev/null || true
+    enqueue_request "exec" "default" "$CLICK_CMD" "$REQ_ID"
+    CLICK_WAIT_TICKS=$(( (CLICK_COUNT * (CLICK_DELAY + 100)) / 100 + 50 ))
+    [ "$CLICK_WAIT_TICKS" -lt 50 ] && CLICK_WAIT_TICKS=50
+    [ "$CLICK_WAIT_TICKS" -gt 6000 ] && CLICK_WAIT_TICKS=6000
+    for (( i = 0; i < CLICK_WAIT_TICKS; i++ )); do
+      [ -f "$DONE_FILE" ] && break
+      sleep 0.1
+    done
+    if [ ! -f "$DONE_FILE" ]; then
+      [ -f "$OUT_FILE" ] && cat "$OUT_FILE"
+      echo "Click did not finish. Check 'ghostdesk -m $MONITOR_ID logs'."
+      exit 1
+    fi
+    [ -f "$OUT_FILE" ] && cat "$OUT_FILE"
+    EXIT_CODE="$(cat "$DONE_FILE" 2>/dev/null || echo 1)"
+    rm -f "$OUT_FILE" "$DONE_FILE" 2>/dev/null || true
+    if [ "$EXIT_CODE" -eq 0 ]; then
+      if [ -n "$CLICK_X" ]; then
+        echo "Clicked ($CLICK_X, $CLICK_Y) inside monitor $MONITOR_ID ($BG_USER)."
+      else
+        echo "Clicked inside monitor $MONITOR_ID ($BG_USER) at its current cursor."
+      fi
+    fi
     exit "$EXIT_CODE"
     ;;
 

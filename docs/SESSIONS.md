@@ -55,6 +55,11 @@ ghostdesk monitors                   # list all, current default marked
 - Separate browser profiles, Dock, Cmd+Tab switcher and windows per monitor.
 - Removing a monitor deletes only `monitors/m<ID>/` and its LaunchAgent/tunnel; `--delete-user` also deletes the `ghostdesk<ID>` account. Monitor 0 is never affected.
 
+## Viewer hotkey and clicks
+
+- **F9** hides the Screen Sharing viewer without moving the mouse; press **F9** again to show and focus it. The host helper is installed by `./install.sh` (`com.ghostdesk.hotkey`). If F9 is a media key on your keyboard, enable standard function keys or press **Fn+F9**.
+- A macro that runs in your own login session clicks your own screen. Run it inside the monitor (`ghostdesk -m <ID> exec "..."`) or use `ghostdesk -m <ID> click X Y` (no coordinates clicks at the monitor's current cursor). The click helper runs inside the monitor's Aqua session and may need Post Event/Accessibility permission there.
+
 ## Legacy data
 
 Older `sessions/general` and `sessions/hackathontools` data is not used by v4. `install.sh` retires legacy `com.ghostdesk.session.*` LaunchAgents and copies any legacy workspace/`worker.env` into `monitors/m1/` when Monitor 1 is created, keeping old macOS accounts untouched. Use `ghostdesk monitor remove <ID>` and delete old accounts manually if you no longer need them.

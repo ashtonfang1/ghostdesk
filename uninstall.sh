@@ -64,6 +64,14 @@ if [ -f "$KEY_PATH.pub" ] && [ -f "$HOME/.ssh/authorized_keys" ]; then
   chmod 600 "$HOME/.ssh/authorized_keys"
 fi
 
+HOTKEY_PLIST="$HOME/Library/LaunchAgents/com.ghostdesk.hotkey.plist"
+LC="$(command -v launchctl 2>/dev/null || true)"
+[ -z "$LC" ] && [ -x /bin/launchctl ] && LC=/bin/launchctl
+if [ -n "$LC" ]; then
+  "$LC" bootout "gui/$(id -u)/com.ghostdesk.hotkey" >/dev/null 2>&1 || true
+fi
+rm -f "$HOTKEY_PLIST" /tmp/ghostdesk-hotkey.log
+pkill -u "$(id -u)" -f "bin/ghostdesk-hotkey" >/dev/null 2>&1 || true
 defaults delete com.apple.ScreenSharing NSAppSleepDisabled >/dev/null 2>&1 || true
 rm -f "$HOME/.local/bin/ghostdesk" "$KEY_PATH" "$KEY_PATH.pub"
 rm -f "$HOME"/.ghostdesk_ui_token_*(N) 2>/dev/null || true

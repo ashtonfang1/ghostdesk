@@ -47,6 +47,7 @@ Pre-flight without changes: `ghostdesk monitor plan --resolution 4k --hidpi --pr
 - **Secrets:** `ghostdesk -m <ID> env set KEY=VALUE` or `ghostdesk -m <ID> env import <.env>` — per monitor, never copied between monitors.
 - **Run work:** `ghostdesk -m <ID> exec "<cmd>"` (synchronous, ≤10 min) or background jobs: `start --job <name> "<cmd>"`, `jobs`, `logs --job <name> --recent`, `stop --job <name>`, `restart`.
 - **Visual checks:** `ghostdesk -m <ID> peek /tmp/gd_<ID>.png` (add `--open` to view), `record 12 /tmp/gd_<ID>.mov`. Keep the viewer hidden (`hide`) during autonomous work; call `view` only when the user must complete a one-time login/CAPTCHA, then `hide` again.
+- **Clicks inside a monitor:** `ghostdesk -m <ID> click [x y] [--button left|right|middle] [--double] [--count N]` sends a click inside the monitor's own Aqua session. A host-level click macro clicks Monitor 0; run the macro inside the monitor (`exec`) or use `click`. F9 toggles the host Screen Sharing viewer hide/show.
 - **Ports:** macOS loopback is shared across accounts. Bind services on free ports (`4100–4999` or dynamic `0`) to avoid the host's `3000`/`5173`.
 - **Viewer mechanics:** each boot runs `open -n -g -a "Screen Sharing" "vnc://ghostdesk<ID>@localhost:<TUNNEL_PORT>"` where `TUNNEL_PORT` is `5900 + ID` probing upward if busy. Multiple monitors stay connected independently.
 
