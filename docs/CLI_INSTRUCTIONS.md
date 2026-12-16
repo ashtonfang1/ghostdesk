@@ -60,7 +60,7 @@ python3 /Users/Shared/ghostdesk/bin/ram_guard.py monitor <ID> [--json]
 python3 /Users/Shared/ghostdesk/bin/ram_guard.py plan --resolution 4k --hidpi --profile heavy [--json]
 ```
 
-Standard library only. Telemetry: `sysctl -n hw.memsize`, `hw.pagesize`, `vm_stat`, `kern.memorystatus_vm_pressure_level`, `vm.swapusage`, `ps -axo uid=,rss=`, `stat -f "%Su" /dev/console`, `vdisplay --info` (fallback `system_profiler SPDisplaysDataType`). On non-macOS development hosts it falls back to `/proc/meminfo` and fake commands in `PATH` can simulate any Mac.
+Standard library only. Telemetry: `sysctl -n hw.memsize`, `hw.pagesize`, `vm_stat`, `kern.memorystatus_vm_pressure_level`, `vm.swapusage`, `ps -axo uid=,rss=`, `stat -f "%Su" /dev/console`, `vdisplay --info` (fallbacks: in-process CoreGraphics query, cached `system_profiler SPDisplaysDataType`). On non-macOS development hosts it falls back to `/proc/meminfo` and fake commands in `PATH` can simulate any Mac.
 
 Sample output when the monitor fits (16.00 GiB Mac, no virtual monitors yet):
 

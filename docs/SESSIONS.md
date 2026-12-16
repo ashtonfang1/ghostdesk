@@ -7,7 +7,7 @@ GhostDesk v4 replaces the fixed two-session model (`general`, `hackathontools`) 
 - Label: `[0] Original Session — Host Console`
 - Status: `ACTIVE (Original Session — Protected)`
 - Read-only: any mutating `-m 0` command exits `1`.
-- Queried live on every list: console user, UID, displays (`vdisplay --info` or `system_profiler`), RSS.
+- Queried live on every list: console user, UID, displays (`vdisplay --info`, then CoreGraphics, then cached `system_profiler`), RSS.
 
 ## Virtual monitors 1..N
 

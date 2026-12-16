@@ -5,7 +5,7 @@ Reads real hardware telemetry (no pip dependencies, standard library only):
   * sysctl -n hw.memsize / hw.pagesize / kern.memorystatus_vm_pressure_level
   * vm_stat (with the dynamic page size)
   * ps -axo uid=,rss= for Monitor 0 and each virtual monitor's isolated user
-  * vdisplay --info (fallback: system_profiler SPDisplaysDataType)
+  * vdisplay --info (fallbacks: in-process CoreGraphics query, cached system_profiler)
   * /proc/meminfo on Linux (for development / testing only)
 
 Commands:
@@ -36,6 +36,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 GIB = 1024 ** 3
@@ -405,6 +407,93 @@ def parse_system_profiler(text: str) -> list[dict]:
     return displays
 
 
+def _cg_displays() -> list[dict]:
+    """Read active displays in-process through CoreGraphics (fast, read-only)."""
+    if sys.platform != "darwin":
+        return []
+    try:
+        import ctypes
+
+        class CGPoint(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
+
+        class CGSize(ctypes.Structure):
+            _fields_ = [("width", ctypes.c_double), ("height", ctypes.c_double)]
+
+        class CGRect(ctypes.Structure):
+            _fields_ = [("origin", CGPoint), ("size", CGSize)]
+
+        cg = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+        cg.CGGetActiveDisplayList.argtypes = [
+            ctypes.c_uint32,
+            ctypes.POINTER(ctypes.c_uint32),
+            ctypes.POINTER(ctypes.c_uint32),
+        ]
+        cg.CGGetActiveDisplayList.restype = ctypes.c_int32
+        cg.CGDisplayBounds.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayBounds.restype = CGRect
+        cg.CGDisplayPixelsWide.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayPixelsWide.restype = ctypes.c_size_t
+        cg.CGDisplayPixelsHigh.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayPixelsHigh.restype = ctypes.c_size_t
+        cg.CGDisplayIsMain.argtypes = [ctypes.c_uint32]
+        cg.CGDisplayIsMain.restype = ctypes.c_uint32
+
+        count = ctypes.c_uint32(0)
+        if cg.CGGetActiveDisplayList(0, None, ctypes.byref(count)) != 0 or count.value == 0:
+            return []
+        ids = (ctypes.c_uint32 * count.value)()
+        listed = ctypes.c_uint32(count.value)
+        if cg.CGGetActiveDisplayList(count.value, ids, ctypes.byref(listed)) != 0:
+            return []
+        displays: list[dict] = []
+        for i in range(min(count.value, listed.value)):
+            did = int(ids[i])
+            bounds = cg.CGDisplayBounds(did)
+            lw = int(round(bounds.size.width))
+            lh = int(round(bounds.size.height))
+            pw = int(cg.CGDisplayPixelsWide(did))
+            ph = int(cg.CGDisplayPixelsHigh(did))
+            if lw <= 0 or lh <= 0:
+                lw, lh = pw, ph
+            displays.append({
+                "index": i,
+                "display_id": did,
+                "main": bool(cg.CGDisplayIsMain(did)),
+                "logical": f"{lw}x{lh}",
+                "pixels": f"{pw}x{ph}" if pw and ph else f"{lw}x{lh}",
+                "resolution": f"{pw}x{ph}" if pw and ph else f"{lw}x{lh}",
+            })
+        return displays
+    except Exception:  # noqa: BLE001 - read-only best-effort probe
+        return []
+
+
+def _display_cache_file() -> Path:
+    return Path(tempfile.gettempdir()) / f"ghostdesk-displays-{os.getuid()}.json"
+
+
+def _read_display_cache(path: Path, max_age: float = 30.0) -> list[dict] | None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        age = time.time() - float(data.get("saved_at", 0))
+        displays = data.get("displays")
+        if 0 <= age <= max_age and isinstance(displays, list):
+            return displays
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def _write_display_cache(path: Path, displays: list[dict]) -> None:
+    try:
+        tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+        tmp.write_text(json.dumps({"saved_at": time.time(), "displays": displays}), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def monitor0_displays(global_dir: Path) -> tuple[list[dict], str]:
     candidates: list[str] = []
     local_vd = global_dir / "bin" / "vdisplay"
@@ -419,13 +508,24 @@ def monitor0_displays(global_dir: Path) -> tuple[list[dict], str]:
             parsed = parse_vdisplay_info(proc.stdout)
             if parsed or "Active displays" in proc.stdout:
                 return parsed, "vdisplay"
+    displays = _cg_displays()
+    if displays:
+        return displays, "coregraphics"
     sp = find_cmd("system_profiler", ["/usr/sbin/system_profiler", "/usr/bin/system_profiler"])
     if sp:
-        proc = run_cmd([sp, "SPDisplaysDataType"], timeout=8)
+        cache_file = _display_cache_file()
+        cached = _read_display_cache(cache_file)
+        if cached is not None:
+            return cached, "system_profiler" if cached else "unavailable"
+        # Keep this below the web server's 8 s snapshot timeout so the result
+        # can be cached instead of leaving every poll to wait again.
+        proc = run_cmd([sp, "SPDisplaysDataType"], timeout=3)
+        parsed: list[dict] = []
         if proc is not None and proc.returncode == 0 and proc.stdout.strip():
             parsed = parse_system_profiler(proc.stdout)
-            if parsed:
-                return parsed, "system_profiler"
+        _write_display_cache(cache_file, parsed)
+        if parsed:
+            return parsed, "system_profiler"
     return [], "unavailable"
 
 
@@ -954,8 +1054,9 @@ def main(argv: list[str] | None = None) -> int:
         if not (mdir / "monitor.env").is_file():
             print(f"Error: Monitor {mid} does not exist.", file=sys.stderr)
             return 1
-        record = read_monitor_record(mdir, mid, read_rss_by_uid())
-        default_id = resolve_default_monitor(global_dir, discover_monitors(global_dir, read_rss_by_uid()))
+        rss_map = read_rss_by_uid()
+        record = read_monitor_record(mdir, mid, rss_map)
+        default_id = resolve_default_monitor(global_dir, discover_monitors(global_dir, rss_map))
         record["default"] = record["id"] == default_id
         if args.json:
             print(json.dumps(record, indent=2))

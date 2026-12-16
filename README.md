@@ -60,7 +60,7 @@ ghostdesk ui                           # web app at http://127.0.0.1:4780/
 `ghostdesk monitors` queries Monitor 0 live on every call:
 
 - **Console owner:** `stat -f "%Su" /dev/console` (fallback `id -un`) and its UID.
-- **Displays:** `/Users/Shared/ghostdesk/bin/vdisplay --info` (fallback `system_profiler SPDisplaysDataType` summary).
+- **Displays:** `/Users/Shared/ghostdesk/bin/vdisplay --info`; if it is unavailable, an in-process CoreGraphics query, then a cached `system_profiler SPDisplaysDataType` summary.
 - **Live RSS:** sum of `ps -axo uid=,rss=` for the console user's UID.
 - **Status:** `ACTIVE (Original Session — Protected)`.
 

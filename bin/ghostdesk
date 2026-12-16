@@ -498,13 +498,51 @@ caffeinate_alive() {
   return 1
 }
 
+# Run osascript with a short time limit so a pending macOS Automation prompt
+# cannot stall the web app or a status command.
+run_osascript() {
+  local secs="${1:-6}" i=0 rc=0 tmp="" pid=""
+  shift
+  tmp="$(mktemp "${TMPDIR:-/tmp}/ghostdesk-osa.XXXXXX" 2>/dev/null)" || tmp="/tmp/ghostdesk-osa.$$.$RANDOM"
+  osascript "$@" >"$tmp" 2>/dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt $((secs * 10)) ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
+    rm -f "$tmp"
+    return 124
+  fi
+  wait "$pid" || rc=$?
+  cat "$tmp" 2>/dev/null
+  rm -f "$tmp"
+  return $rc
+}
+
 viewer_status() {
   if ! pgrep -x "Screen Sharing" >/dev/null 2>&1; then
     echo "CLOSED"
     return
   fi
+  local info=""
+  if command -v lsappinfo >/dev/null 2>&1; then
+    info="$(lsappinfo info -only hidden -app "Screen Sharing" 2>/dev/null || true)"
+    case "$info" in
+      *'"hidden"=true'*|*'"hidden"=1'*|*'hidden=true'*|*'hidden=1'*)
+        echo "HIDDEN (zero-clutter headless stream)"
+        return
+        ;;
+      *'"hidden"=false'*|*'"hidden"=0'*|*'hidden=false'*|*'hidden=0'*)
+        echo "VISIBLE"
+        return
+        ;;
+    esac
+  fi
   local vis
-  vis="$(osascript -e 'tell application "System Events" to get visible of process "Screen Sharing"' 2>/dev/null || echo "true")"
+  vis="$(run_osascript 2 -e 'tell application "System Events" to get visible of process "Screen Sharing"' || true)"
   if [ "$vis" = "false" ]; then
     echo "HIDDEN (zero-clutter headless stream)"
   else
@@ -575,7 +613,7 @@ ensure_tunnel_and_awake() {
 
 hide_viewer_window() {
   if pgrep -x "Screen Sharing" >/dev/null 2>&1; then
-    if osascript -e 'tell application "System Events" to set visible of process "Screen Sharing" to false' >/dev/null 2>&1; then
+    if run_osascript 10 -e 'tell application "System Events" to set visible of process "Screen Sharing" to false' >/dev/null 2>&1; then
       echo "Separate monitor viewer is now HIDDEN (zero windows on your desktop; isolated monitor keeps rendering)."
     else
       echo "Could not hide the viewer automatically. Allow your terminal to control System Events in System Settings -> Privacy & Security -> Automation, or press Cmd+H on the Screen Sharing window."
@@ -1190,7 +1228,7 @@ cmd_shutdown_all() {
   for id in $ids; do
     "$self" -m "$id" shutdown || true
   done
-  osascript -e 'quit app "Screen Sharing"' 2>/dev/null || true
+  run_osascript 3 -e 'quit app "Screen Sharing"' >/dev/null 2>&1 || true
   echo "Stopped every GhostDesk virtual monitor. Monitor 0 (your original desktop) was never touched."
 }
 
@@ -2054,7 +2092,7 @@ case "${1:-}" in
     ensure_services || exit 1
     ensure_tunnel_and_awake || exit 1
     open -n -g -a "Screen Sharing" "vnc://${BG_USER}@localhost:${TUNNEL_PORT}" 2>/dev/null || open "vnc://${BG_USER}@localhost:${TUNNEL_PORT}"
-    osascript -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
+    run_osascript 4 -e 'tell application "Screen Sharing" to activate' >/dev/null 2>&1 || true
     echo "Showing live separate monitor $MONITOR_ID ('$MONITOR_NAME', user '$BG_USER')."
     ;;
 

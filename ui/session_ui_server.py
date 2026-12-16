@@ -47,6 +47,8 @@ DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 DEFAULT_PORT = 4780
 REFRESH_INTERVAL = 2.0
 PASSIVE_REFRESH_INTERVAL = 6.0
+SNAPSHOT_CACHE_TTL = 0.75
+TUNNEL_PROBE_TTL = 5.0
 MAX_BODY = 4096
 TOKEN_FILE_PREFIX = ".ghostdesk_ui_token_"
 MAX_NAME_LEN = 48
@@ -143,6 +145,73 @@ def clean_resolution(value) -> str | None:
     if 640 <= w <= 7680 and 480 <= h <= 4320:
         return f"{w}x{h}"
     return None
+
+
+def read_first_line(path: Path) -> str:
+    try:
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            return handle.readline().rstrip("\r\n")
+    except OSError:
+        return ""
+
+
+def pid_is_alive(pid_text: str) -> bool:
+    try:
+        pid = int(str(pid_text).strip())
+    except (TypeError, ValueError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _run_short(argv: list[str], timeout: float = 0.6) -> subprocess.CompletedProcess | None:
+    try:
+        return subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            text=True,
+            errors="replace",
+        )
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def parse_lsappinfo_hidden(output: str) -> bool | None:
+    m = re.search(r'"?hidden"?\s*=\s*(true|false|1|0)\b', output or "", re.I)
+    if not m:
+        return None
+    return m.group(1).lower() in ("true", "1")
+
+
+def viewer_status() -> str:
+    """Return the Screen Sharing viewer state without sending Apple events."""
+    proc = _run_short(["pgrep", "-x", "Screen Sharing"], timeout=0.5)
+    if proc is None or proc.returncode != 0:
+        return "CLOSED"
+    lsappinfo = shutil.which("lsappinfo") or "/usr/bin/lsappinfo"
+    if os.path.isfile(lsappinfo) and os.access(lsappinfo, os.X_OK):
+        info = _run_short(
+            [lsappinfo, "info", "-only", "hidden", "-app", "Screen Sharing"], timeout=0.5
+        )
+        if info is not None and info.returncode == 0:
+            hidden = parse_lsappinfo_hidden(info.stdout)
+            if hidden is True:
+                return "HIDDEN (zero-clutter headless stream)"
+            if hidden is False:
+                return "VISIBLE"
+    return "VISIBLE"
 
 
 def detect_mime(data: bytes) -> str:
@@ -335,7 +404,10 @@ class MonitorService:
         self._lock = threading.Lock()
         self._preview_locks: dict[str, threading.Lock] = {}
         self._previews: dict[str, dict] = {}
-        self._status_cache: dict[int, tuple[float, dict]] = {}
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_cache: tuple[float, dict] = (0.0, {})
+        self._snapshot_gen = 0
+        self._tunnel_cache: dict[int, tuple[float, bool]] = {}
         self._last_preview_refresh: dict[str, float] = {}
         self._last_refresh = 0.0
         self._refreshing = False
@@ -585,28 +657,68 @@ class MonitorService:
         )
 
     def _monitors_snapshot(self) -> dict:
-        proc = self._run_cli(["monitors", "--json"], timeout=8.0)
-        if proc is None or proc.returncode != 0:
-            return {}
-        return parse_json_output(proc.stdout)
+        """Run the CLI list once per short window; concurrent calls share it.
 
-    def _status_for(self, mid: int, use_cache: bool = True) -> dict:
-        now = time.time()
-        with self._lock:
-            cached = self._status_cache.get(mid)
-            if use_cache and cached and now - cached[0] < 1.0:
-                return dict(cached[1])
-        proc = self._run_cli(["-m", str(mid), "status", "--json"], timeout=4.0)
-        status: dict = {}
-        if proc is not None and proc.returncode == 0:
-            status = parse_json_output(proc.stdout)
-        with self._lock:
-            self._status_cache[mid] = (now, dict(status))
-        return status
+        Starting the CLI launches Python and probes memory. Running it once
+        per browser poll instead of adding a ``status`` call per online
+        monitor keeps the dashboard responsive.
+        """
+        with self._snapshot_lock:
+            with self._lock:
+                gen = self._snapshot_gen
+                cached_at, cached = self._snapshot_cache
+                if cached and time.monotonic() - cached_at < SNAPSHOT_CACHE_TTL:
+                    return cached
+            proc = self._run_cli(["monitors", "--json"], timeout=8.0)
+            snap = (parse_json_output(proc.stdout)
+                    if proc is not None and proc.returncode == 0 else {})
+            if snap:
+                with self._lock:
+                    if gen == self._snapshot_gen:
+                        self._snapshot_cache = (time.monotonic(), snap)
+            return snap
 
-    def _invalidate(self, mid: int) -> None:
+    def _invalidate(self, _mid: int) -> None:
         with self._lock:
-            self._status_cache.pop(mid, None)
+            self._snapshot_gen += 1
+            self._snapshot_cache = (0.0, {})
+            self._tunnel_cache.clear()
+
+    def _tunnel_listening(self, port: int) -> bool:
+        if port < 1 or port > 65535:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            cached = self._tunnel_cache.get(port)
+            if cached and now - cached[0] < TUNNEL_PROBE_TTL:
+                return cached[1]
+        up = False
+        lsof = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.isfile("/usr/sbin/lsof") else "")
+        if lsof:
+            proc = _run_short([lsof, "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"], timeout=0.8)
+            up = proc is not None and proc.returncode == 0 and bool(proc.stdout.strip())
+        with self._lock:
+            self._tunnel_cache[port] = (time.monotonic(), up)
+        return up
+
+    def _jobs_for(self, mid: int) -> list[dict]:
+        jobs_dir = self.monitors_dir / f"m{mid}" / "jobs"
+        try:
+            cmd_files = sorted(jobs_dir.glob("*.cmd"))
+        except OSError:
+            return []
+        jobs: list[dict] = []
+        for cmd_file in cmd_files:
+            name = cmd_file.name[:-4]
+            if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+                continue
+            jobs.append({
+                "name": name,
+                "state": read_first_line(jobs_dir / f"{name}.state") or "STOPPED",
+                "pid": read_first_line(jobs_dir / f"{name}.pid"),
+                "command": read_first_line(cmd_file),
+            })
+        return jobs
 
     # ---------- previews ----------
     def _refresh_one(self, mid: int) -> None:
@@ -743,11 +855,16 @@ class MonitorService:
 
         monitors: list[dict] = []
         token_q = f"token={quote(token, safe='')}&" if token else ""
+        viewer = viewer_status() if any(
+            bool(raw.get("online")) for raw in raw_monitors if to_int(raw.get("id"), 0) >= 1
+        ) else "CLOSED"
         for raw in raw_monitors:
             mid = to_int(raw.get("id"), 0)
             if mid < 1:
                 continue
-            status = self._status_for(mid) if raw.get("online") else {}
+            online = bool(raw.get("online"))
+            port = to_int(raw.get("tunnel_port"), 0) or (5900 + mid)
+            ctl_dir = self.monitors_dir / f"m{mid}"
             with self._lock:
                 pv = dict(self._previews.get(str(mid), {}))
             has_preview = bool(pv.get("bytes"))
@@ -757,14 +874,13 @@ class MonitorService:
                 "updated_at": pv.get("updated_at", pv.get("mtime", 0)),
                 "error": pv.get("error", ""),
             }
-            online = bool(raw.get("online")) or bool(status.get("online"))
             monitors.append({
                 "id": mid,
                 "key": f"m{mid}",
                 "name": raw.get("name") or f"Monitor {mid}",
                 "label": raw.get("label") or raw.get("name") or f"Monitor {mid}",
                 "user": raw.get("user") or f"ghostdesk{mid}",
-                "tunnel_port": to_int(raw.get("tunnel_port"), 0) or (5900 + mid),
+                "tunnel_port": port,
                 "profile": raw.get("profile") or "standard",
                 "resolution": raw.get("resolution") or "1920x1080",
                 "hidpi": bool(raw.get("hidpi")),
@@ -773,12 +889,12 @@ class MonitorService:
                 "readonly": False,
                 "live_gib": round(to_float(raw.get("live_gib"), 0.0), 2),
                 "reserved_gib": round(to_float(raw.get("reserved_gib"), 0.0), 2),
-                "viewer": status.get("viewer") or ("CLOSED" if not online else ""),
-                "tunnel": bool(status.get("tunnel", False)),
-                "sleep_guard": bool(status.get("sleep_guard", False)),
-                "display": status.get("display") or raw.get("display_state") or ("OFFLINE" if not online else "Active"),
-                "workspace": status.get("workspace") or raw.get("workspace") or "",
-                "jobs": status.get("jobs") or [],
+                "viewer": viewer if online else "CLOSED",
+                "tunnel": self._tunnel_listening(port) if online else False,
+                "sleep_guard": pid_is_alive(read_first_line(ctl_dir / "caffeinate.pid")) if online else False,
+                "display": raw.get("display_state") or ("OFFLINE" if not online else "Active"),
+                "workspace": raw.get("workspace") or str(ctl_dir / "workspace"),
+                "jobs": self._jobs_for(mid) if online else [],
                 "password_mode": self._password_mode(mid),
                 "preview": preview,
             })
@@ -918,7 +1034,6 @@ class MonitorService:
         self._invalidate(mid)
         if action == "remove":
             with self._lock:
-                self._status_cache.pop(mid, None)
                 self._previews.pop(str(mid), None)
                 self._last_preview_refresh.pop(str(mid), None)
         return 200, {"ok": True, "message": (output or f"Done: {action}")[-900:]}
@@ -1005,6 +1120,7 @@ class MonitorService:
                     }
                 log_ui_error(f"monitor creation failed: {message.replace(chr(10), ' | ')[:600]}")
                 return 500, {"ok": False, "error": message[-1500:], "friendly": friendly}
+            self._invalidate(0)
             with self._lock:
                 self._last_refresh = 0.0
             return 200, {"ok": True, "output": out[-3000:]}
