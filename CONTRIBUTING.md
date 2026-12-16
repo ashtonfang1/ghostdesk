@@ -31,9 +31,9 @@ Remove personal paths, tokens, and screenshots before you post.
    clang -O2 -fobjc-arc -framework Cocoa src/wallpaper.m -o /tmp/ghostdesk-wallpaper
    ```
 
-5. Test on a real Mac when you change `install.sh`, `runner.sh`, `bin/ghostdesk`, `scripts/speed.sh`, `src/vdisplay.m`, `src/hotkey.m`, `src/gclick.m`, `src/wallpaper.m`, `src/sessionui.m`, or the web app. For non-macOS development, the RAM guard and CLI accept fake telemetry commands in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides. Say what you tested in the pull request.
+5. Test on a real Mac when you change `install.sh`, `runner.sh`, `bin/ghostdesk`, `scripts/speed.sh`, `src/vdisplay.m`, `src/hotkey.m`, `src/gclick.m`, `src/wallpaper.m`, `src/sessionui.m`, or the web app. For non-macOS development, the RAM guard and CLI accept fake telemetry commands in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides. Say what you tested in the merge request.
 
-6. Open a pull request with a short description of the problem and the fix.
+6. Open a merge request with a short description of the problem and the fix.
 
 ## Never commit secrets
 

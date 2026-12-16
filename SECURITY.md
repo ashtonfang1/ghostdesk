@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Use GitHub's private vulnerability reporting on this repository (**Security -> Report a vulnerability**). Do not open a public issue for security problems.
+Open a confidential issue on this repository (**Issues -> New issue**, then check **Confidential**). Do not open a public issue for security problems.
 
 Please include the affected version, macOS version, reproduction steps and impact. Remove personal paths, tokens and screenshots before posting.
 

@@ -24,7 +24,7 @@ GhostDesk turns one Mac into a multi-monitor command center: **Monitor 0 is your
 ## Install
 
 ```bash
-git clone https://github.com/ashtonfang1/ghostdesk.git
+git clone https://gitlab.com/ashtonfang1-group/ghostdesk.git
 cd ghostdesk
 ./install.sh
 ```
