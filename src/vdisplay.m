@@ -6,6 +6,7 @@
 #import <Foundation/Foundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #include <signal.h>
+#include <math.h>
 
 @protocol GDVirtualDisplayModeProto <NSObject>
 - (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(double)refreshRate;
@@ -78,10 +79,18 @@ static int printActiveDisplays(void) {
         size_t pw = CGDisplayPixelsWide(d);
         size_t ph = CGDisplayPixelsHigh(d);
         BOOL isMain = CGDisplayIsMain(d);
-        printf("  [%u] displayID=%u main=%s logical=%.0fx%.0f@(%.0f,%.0f) pixels=%zux%zu\n",
+        double refresh = 0.0;
+        CGDisplayModeRef mode = CGDisplayCopyDisplayMode(d);
+        if (mode) {
+            refresh = CGDisplayModeGetRefreshRate(mode);
+            CGDisplayModeRelease(mode);
+        }
+        BOOL hidpi = pw > (size_t)llround(bounds.size.width) || ph > (size_t)llround(bounds.size.height);
+        printf("  [%u] displayID=%u main=%s logical=%.0fx%.0f@(%.0f,%.0f) pixels=%zux%zu refresh=%.1fHz scale=%s hidpi=%s\n",
                i, (unsigned int)d, isMain ? "yes" : "no",
                bounds.size.width, bounds.size.height,
-               bounds.origin.x, bounds.origin.y, pw, ph);
+               bounds.origin.x, bounds.origin.y, pw, ph,
+               refresh, hidpi ? "HiDPI" : "1x", hidpi ? "yes" : "no");
     }
     free(activeDisplays);
     return 0;

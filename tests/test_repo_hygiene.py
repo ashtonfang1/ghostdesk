@@ -50,8 +50,8 @@ class VersionTests(unittest.TestCase):
 class StaleContentTests(unittest.TestCase):
     SELF = Path(__file__).resolve()
 
-    def test_no_stale_github_publishing(self):
-        needles = ("github.com", "publish_github", "gh repo create")
+    def test_no_stale_gitlab_links(self):
+        needles = ("gitlab.com", "ashtonfang1-group", "gitlab")
         offenders = []
         for path, text in text_files():
             rel = path.relative_to(ROOT)
@@ -60,6 +60,10 @@ class StaleContentTests(unittest.TestCase):
             lowered = text.lower()
             offenders += [f"{rel}: {n}" for n in needles if n in lowered]
         self.assertEqual(offenders, [])
+
+    def test_readme_points_to_github(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("https://github.com/ashtonfang1/ghostdesk", readme)
 
     def test_publish_script_is_gone(self):
         self.assertFalse((ROOT / "publish_github.sh").exists())

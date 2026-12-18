@@ -2278,6 +2278,10 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
 Diagnostics:
   doctor                                  Verify sharing ports, SSH keys, RAM guard, display & permissions
   perf                                    Show display load, Screen Sharing quality, top CPU processes & lag tips
+  automation check                        Audit displays, scaling, refresh, (0, 0) origin & permissions
+  automation setup -m <ID> [--resolution 1920x1080|1366x768]
+                                          Configure a monitor display: 1x, 60 Hz, main at (0, 0)
+  automation test -m <ID>                 Run an app-agnostic synthetic click self-test in a monitor
   version                                 Show GhostDesk version
   help                                    Show this help message
 
@@ -2289,7 +2293,7 @@ EOF_HELP
 
 PER_MONITOR=0
 case "${1:-}" in
-  help|--help|-h|""|version|--version|-v|monitors|list|sessions|monitor|use|ui|boot-all|shutdown-all|doctor|perf) PER_MONITOR=0 ;;
+  help|--help|-h|""|version|--version|-v|monitors|list|sessions|monitor|use|ui|boot-all|shutdown-all|doctor|perf|automation) PER_MONITOR=0 ;;
   *) PER_MONITOR=1 ;;
 esac
 
@@ -2354,6 +2358,44 @@ case "${1:-}" in
   perf)
     shift
     cmd_perf "$@"
+    ;;
+
+  automation)
+    shift
+    require_python
+    AUTO_SCRIPT="$GLOBAL_DIR/bin/ghostdesk-automation"
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      AUTO_REPO_DIR="${0:A:h:h}"
+      AUTO_SCRIPT="$AUTO_REPO_DIR/scripts/automation_env.py"
+    fi
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      echo "GhostDesk automation helper is not installed. Run ./install.sh from the repo." >&2
+      exit 1
+    fi
+    AUTO_ARGS=(--global-dir "$GLOBAL_DIR" --users-root "$USERS_ROOT" --ghostdesk "$(self_bin)")
+    if [ -n "$MONITOR_SPEC" ]; then
+      AUTO_MID="$(resolve_monitor_spec "$MONITOR_SPEC" 2>/dev/null || true)"
+      if [ -z "$AUTO_MID" ]; then
+        echo "Unknown monitor '$MONITOR_SPEC'. Run 'ghostdesk monitors' to see monitors and names." >&2
+        exit 1
+      fi
+      if [ "$AUTO_MID" = "0" ]; then
+        if [ "${1:-}" = "check" ]; then
+          AUTO_ARGS+=(--monitor 0 --host)
+        else
+          print_monitor0_protection
+          exit 1
+        fi
+      else
+        if ! monitor_exists "$AUTO_MID"; then
+          echo "Unknown monitor '$MONITOR_SPEC' (Monitor $AUTO_MID does not exist). Run 'ghostdesk monitors'." >&2
+          exit 1
+        fi
+        AUTO_ARGS+=(--monitor "$AUTO_MID")
+      fi
+    fi
+    "$PYTHON_BIN" "$AUTO_SCRIPT" "$@" "${AUTO_ARGS[@]}"
+    exit $?
     ;;
 
   boot|desktop)

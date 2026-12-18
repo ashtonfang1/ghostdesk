@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Open a confidential issue on this repository (**Issues -> New issue**, then check **Confidential**). Do not open a public issue for security problems.
+Report vulnerabilities privately through GitHub's **Security → Report a vulnerability** form on this repository. Do not post exploit details in a public issue. If private reporting is not available to you, open a minimal issue asking for a private channel without details.
 
 Please include the affected version, macOS version, reproduction steps and impact. Remove personal paths, tokens and screenshots before posting.
 
@@ -18,6 +18,7 @@ Please include the affected version, macOS version, reproduction steps and impac
 - **Secrets.** API keys and env files belong in each monitor's `worker.env` (`ghostdesk -m <ID> env set …`). They are never copied between monitors, logged, or committed. `.gitignore` excludes local runtime state, `.env` files, tokens and user data.
 - **F9 hotkey helper.** `com.ghostdesk.hotkey` runs as the primary user, registers F9, and hides/unhides/activates Screen Sharing (or runs `ghostdesk view` when no viewer is open). While the viewer is visible it disassociates the mouse from the cursor (`CGAssociateMouseAndMouseCursorPosition(false)`) and installs two active `CGEventTap`s (requires **Accessibility** for `ghostdesk-hotkey`): an annotated session tap for mouse events that moves the cursor from mouse-event deltas, clamped to the viewer's content area, and drops clicks on its title bar/toolbar; and a session tap that blocks hide/close/minimize/quit/space-switch shortcuts and trackpad Space/Mission Control swipes and lets F9 hide/show the viewer. Hardware mouse motion cannot move the cursor on its own while locked. Hiding the viewer, revoking Accessibility, or the helper exiting (normal exit or SIGTERM/SIGINT/SIGHUP) re-associates the mouse and removes both taps. It hides only the viewer window; monitor processes keep running. It does not read monitor files or send input to Monitor 0.
 - **Monitor click helper.** `gclick` runs inside the monitor's Aqua session through the runner and posts mouse events only in that session. macOS may require Post Event/Accessibility permission for `/Users/Shared/ghostdesk/bin/gclick` inside the monitor session.
+- **Automation helpers.** `ghostdesk-permissions` only reads TCC preflight results for the calling process (`AXIsProcessTrusted`, `CGPreflightPostEventAccess`, `CGPreflightListenEventAccess`, `CGPreflightScreenCaptureAccess`) and prints them. With `--request` it asks macOS to show the standard prompts. `ghostdesk-clickprobe` opens a local full-screen test window inside the current Aqua session, asks `gclick` to click known coordinates, and writes a JSON report to the path given by `--result`. `automation_env.py` only rewrites a monitor's `display.env` through `ghostdesk -m <ID> speed` when the user runs `automation setup`; `check` is read-only.
 - **Elevation.** `bin/ghostdesk` uses `sudo` in an interactive terminal and `osascript` admin prompts when non-interactive (web app, random-password path). When the user enters the Mac login password, the CLI checks it with `sudo -v` (clearing any cached ticket first) and passes it to `sudo -S` on stdin for the privileged steps. It never logs the password.
 
 ## Not committed

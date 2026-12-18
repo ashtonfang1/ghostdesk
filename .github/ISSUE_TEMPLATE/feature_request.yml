@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest an improvement for GhostDesk.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: Describe your workflow and what gets in the way.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like GhostDesk to do?
+      description: A command, behavior or doc change. Small and focused ideas are easiest to ship.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI
+        - Display and automation environment
+        - Web dashboard
+        - RAM gate
+        - Installer or uninstaller
+        - Docs or site
+        - Other
+    validations:
+      required: true

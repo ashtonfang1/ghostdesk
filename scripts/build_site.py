@@ -7,7 +7,8 @@
 
 Environment (all optional):
     GHOSTDESK_SITE_URL   absolute site URL used in social tags, e.g. https://example.com
-    GHOSTDESK_CTA_URL    where the "Get early access" button goes (default: #early-access)
+    GHOSTDESK_CTA_URL    where the "Download source" buttons go
+                         (default: the GitHub releases page)
 
 PNG files (og.png, apple-touch-icon.png) are rendered with rsvg-convert when it is
 installed. --strict makes a missing renderer an error; CI uses it for the Pages job.
@@ -33,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
 BRAND = ROOT / "brand"
 GENERATED = {"assets/og.png", "assets/apple-touch-icon.png"}
+DEFAULT_CTA_URL = "https://github.com/ashtonfang1/ghostdesk/releases/latest"
 MOCKUP_LABEL = "ILLUSTRATIVE MOCKUP"
 
 # Claims we cannot back up. The site must not say any of these.
@@ -216,17 +218,16 @@ def build(out: Path, site_url: str, cta_url: str) -> None:
         shutil.rmtree(out)
     shutil.copytree(SITE, out)
     brand_out = out / "assets" / "brand"
-    mock_out = out / "assets" / "mockups"
     brand_out.mkdir(parents=True, exist_ok=True)
-    mock_out.mkdir(parents=True, exist_ok=True)
     for svg in sorted(BRAND.glob("*.svg")):
         shutil.copy2(svg, brand_out / svg.name)
-    for svg in sorted((BRAND / "mockups").glob("*.svg")):
-        shutil.copy2(svg, mock_out / svg.name)
     shutil.copy2(BRAND / "favicon.svg", out / "favicon.svg")
+    screenshot = ROOT / "docs" / "screenshot.png"
+    if screenshot.is_file():
+        shutil.copy2(screenshot, out / "assets" / "screenshot.png")
     for page in out.rglob("*.html"):
         text = page.read_text(encoding="utf-8")
-        text = text.replace("{{SITE_URL}}", site_url.rstrip("/")).replace("{{CTA_URL}}", cta_url or "#early-access")
+        text = text.replace("{{SITE_URL}}", site_url.rstrip("/")).replace("{{CTA_URL}}", cta_url or DEFAULT_CTA_URL)
         page.write_text(text, encoding="utf-8")
     (out / "assets").mkdir(exist_ok=True)
     if not render_png(BRAND / "social-preview.svg", out / "assets" / "og.png", 1200, 630):

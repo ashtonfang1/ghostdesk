@@ -1,0 +1,45 @@
+name: Bug report
+description: Report something that does not work on your Mac.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve GhostDesk. Remove personal paths, tokens, passwords and private screenshots before posting.
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version and chip
+      placeholder: "macOS 15.2, Apple M3"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Say what you ran, what you expected, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Paste the output of these commands. Remove anything private first.
+      render: text
+      value: |
+        ghostdesk --version
+        ghostdesk doctor
+        ghostdesk monitors
+        ghostdesk automation check
+        python3 /Users/Shared/ghostdesk/bin/ram_guard.py status --json
+  - type: input
+    id: monitor
+    attributes:
+      label: Affected monitor
+      placeholder: "0 for host, or virtual monitor ID such as 1"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Monitor log lines
+      description: Relevant lines from /Users/Shared/ghostdesk/monitors/m<ID>/runner.log, if any.
+      render: text

@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>GhostDesk: Your Mac, multiplied. Give every agent its own desktop.</title>
-  <meta name="description" content="GhostDesk runs extra, isolated macOS desktops on the Mac you already own, so AI agents and automations get their own screen, mouse and keyboard without touching yours. Local-first.">
+  <meta name="description" content="GhostDesk runs extra, isolated macOS desktops on the Mac you already own, so AI agents, macros and automations get their own screen, cursor, keyboard and windows without touching yours.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0B0E17">
   <meta property="og:type" content="website">
   <meta property="og:title" content="GhostDesk: Your Mac, multiplied.">
-  <meta property="og:description" content="Give every agent its own desktop. Isolated macOS desktops on the Mac you already own.">
+  <meta property="og:description" content="Give every agent, macro or test run its own macOS desktop. Isolated Aqua sessions on the Mac you already own.">
   <meta property="og:image" content="{{SITE_URL}}/assets/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -19,7 +19,7 @@
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <div class="banner">Pre-release. GhostDesk does not have a signed download yet; see <a href="#early-access">early access</a>.</div>
+  <div class="banner">Open source, MIT licensed. Download the source and build with Xcode Command Line Tools. No signed installer yet.</div>
 
   <header class="top">
     <div class="wrap">
@@ -33,10 +33,10 @@
         <ul>
           <li><a href="#use-cases">Use cases</a></li>
           <li><a href="#how">How it works</a></li>
-          <li><a href="#features">Features</a></li>
+          <li><a href="#automation">Automation</a></li>
           <li><a href="#security">Security</a></li>
           <li><a href="#faq">FAQ</a></li>
-          <li><a class="btn primary" href="{{CTA_URL}}">Get early access</a></li>
+          <li><a class="btn primary" href="{{CTA_URL}}">Download source</a></li>
         </ul>
       </nav>
     </div>
@@ -47,16 +47,17 @@
       <div class="wrap">
         <p class="eyebrow">Local-first desktops for agents and automation</p>
         <h1>Your Mac, multiplied.</h1>
-        <p class="lead"><strong>Give every agent its own desktop.</strong> GhostDesk runs extra, isolated macOS desktops on the Mac you already own. Each one has its own screen, mouse, keyboard, windows and browser, so your agents never fight you for yours.</p>
+        <p class="lead"><strong>Give every agent its own desktop.</strong> GhostDesk runs extra, isolated macOS desktops on the Mac you already own. Each one has its own user, virtual display, cursor, keyboard focus, windows, clipboard and browser. Your agents never fight you for yours.</p>
         <div class="cta-row">
-          <a class="btn primary" href="{{CTA_URL}}">Get early access</a>
+          <a class="btn primary" href="{{CTA_URL}}">Download source</a>
+          <a class="btn" href="https://github.com/ashtonfang1/ghostdesk">View on GitHub</a>
           <a class="btn" href="#how">See how it works</a>
         </div>
         <figure class="hero-shot">
           <div class="frame">
-            <img src="assets/mockups/dashboard.svg" width="1440" height="940" alt="Illustrative mockup of the GhostDesk dashboard showing a protected Monitor 0, a running monitor and a stopped monitor, with a memory panel above them.">
+            <img src="assets/screenshot.png" width="1120" height="560" alt="GhostDesk dashboard showing the protected host desktop (Monitor 0), a running virtual monitor with a live preview and a stopped monitor, above a memory bar.">
           </div>
-          <figcaption>Illustrative mockup. Real screenshots arrive with the first signed build.</figcaption>
+          <figcaption>The GhostDesk dashboard: Monitor 0 is your protected desktop. Monitors 1 and 2 are separate local macOS sessions.</figcaption>
         </figure>
       </div>
     </section>
@@ -66,10 +67,10 @@
         <div class="section-head">
           <p class="eyebrow">The problem</p>
           <h2>An agent that clicks around your screen is a bad coworker.</h2>
-          <p class="lead">Computer-use agents and desktop automations need a real desktop. Today that means one of three compromises.</p>
+          <p class="lead">Computer-use agents, recorded macros and GUI tests need a real desktop. Today that means one of three compromises.</p>
         </div>
         <div class="grid cols-3">
-          <div class="card"><h3>Share your own screen</h3><p>The agent moves your cursor, steals focus and types into the wrong window. You stop working while it runs.</p></div>
+          <div class="card"><h3>Share your own screen</h3><p>The macro moves your cursor, steals focus and types into the wrong window. On macOS one cursor and one focus queue are shared by every display in your login session.</p></div>
           <div class="card"><h3>Buy another Mac</h3><p>A second machine for every workflow means more hardware, more upkeep and one more thing to keep awake and signed in.</p></div>
           <div class="card"><h3>Rent someone else's machine</h3><p>Your sessions, files and logins leave the Mac you control, and you pay by the hour for a desktop you already have.</p></div>
         </div>
@@ -84,9 +85,9 @@
         </div>
         <div class="grid cols-2">
           <div class="card"><h3>Computer-use agents</h3><p>Give each agent a real macOS desktop with its own apps, browser profile and clipboard. It clicks inside its monitor with <code>ghostdesk -m 2 click</code>, not on your screen.</p></div>
-          <div class="card"><h3>Desktop automation</h3><p>Run recorded macros and scripts inside a monitor so their clicks and keystrokes stay there. Queue background jobs and read their logs.</p></div>
+          <div class="card"><h3>Existing CLI macros</h3><p>Run a macro built for a 1x display at <code>(0, 0)</code> without editing it. GhostDesk configures a 1920x1080 or 1366x768 display at 60 Hz in its own session, then tests pixel alignment and synthetic clicks.</p></div>
           <div class="card"><h3>QA teams</h3><p>Open headed browsers and native apps in a separate account, one desktop per run. Capture a screenshot or a short recording from inside the monitor.</p></div>
-          <div class="card"><h3>Developers and founders</h3><p>Run a dev server and a headed browser on a side desktop while you keep working. Hide the viewer with one key, bring it back when you want to look.</p></div>
+          <div class="card"><h3>Developers and founders</h3><p>Run a dev server and a headed browser on a side desktop while you keep working. Hide the viewer with F9 or the CLI and bring it back when you want to look.</p></div>
         </div>
       </div>
     </section>
@@ -98,28 +99,61 @@
           <h2>Three steps, no extra hardware.</h2>
         </div>
         <div class="grid cols-3">
-          <div class="card"><span class="step-no">1</span><h3>Create a monitor</h3><p>Pick a screen size (720p to 4K), a workload (light, standard or heavy) and a name. GhostDesk checks your live memory first and says plainly if it will not fit.</p></div>
-          <div class="card"><span class="step-no">2</span><h3>Start it</h3><p>The monitor boots as its own macOS user session with its own virtual display. Its viewer is a separate Screen Sharing window that only talks to localhost.</p></div>
-          <div class="card"><span class="step-no">3</span><h3>Put work on it</h3><p>Agents drive it from the command line, or you open the viewer yourself. Press F9 to hide or show the viewer without stopping anything.</p></div>
-        </div>
-        <div class="grid cols-3" style="margin-top: var(--s6)">
-          <figure><div class="frame"><img src="assets/mockups/onboarding.svg" width="1440" height="940" loading="lazy" alt="Illustrative mockup of first-run checks for the GhostDesk engine, Remote Login, Screen Sharing and Accessibility."></div><figcaption>First-run checks (mockup)</figcaption></figure>
-          <figure><div class="frame"><img src="assets/mockups/create-wizard.svg" width="1440" height="940" loading="lazy" alt="Illustrative mockup of the new monitor wizard with screen presets, workload profiles and a memory check."></div><figcaption>New monitor wizard (mockup)</figcaption></figure>
-          <figure><div class="frame"><img src="assets/mockups/menubar.svg" width="1440" height="940" loading="lazy" alt="Illustrative mockup of the GhostDesk menu bar menu listing monitors with quick actions."></div><figcaption>Menu bar (mockup)</figcaption></figure>
+          <div class="card"><span class="step-no">1</span><h3>Create a monitor</h3><p>Pick a screen size, a workload tier (light, standard or heavy) and a name. GhostDesk reads live memory first and says plainly if it will not fit.</p></div>
+          <div class="card"><span class="step-no">2</span><h3>Start it</h3><p>The monitor boots as its own macOS user session with its own virtual display. Its viewer is a separate Screen Sharing window that talks only to localhost.</p></div>
+          <div class="card"><span class="step-no">3</span><h3>Put work on it</h3><p>Agents drive it from the command line, or you open the viewer yourself. Hide the viewer and the monitor keeps running. Your desktop stays yours.</p></div>
         </div>
         <h3 style="margin-top: var(--s7); margin-bottom: var(--s3)">A taste of the command line</h3>
         <div class="code">
           <button class="btn copy" type="button" data-copy="cli-sample">Copy</button>
-          <pre id="cli-sample">ghostdesk monitor create --name "Agent 1" --resolution 720p --profile standard
-ghostdesk -m "Agent 1" boot --hide
-ghostdesk -m "Agent 1" open-app "Safari"
-ghostdesk -m "Agent 1" click 640 360
-ghostdesk -m "Agent 1" peek --open /tmp/agent1.png</pre>
+          <pre id="cli-sample">ghostdesk monitor create --name "Macro box" --resolution 1080p --profile standard
+ghostdesk ui
+ghostdesk -m "Macro box" boot --hide
+ghostdesk -m "Macro box" hide
+ghostdesk -m "Macro box" exec "uname -a"
+ghostdesk -m "Macro box" click 640 360
+ghostdesk -m "Macro box" peek --open /tmp/macro-box.png</pre>
         </div>
       </div>
     </section>
 
-    <section id="features">
+    <section id="automation">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Built for desk macros</p>
+          <h2>Your existing macro. A clean 1x display at (0, 0).</h2>
+          <p class="lead">Do not edit the macro. Change the session it runs in. GhostDesk's isolated monitor is the only display in its Aqua session, so it becomes the main display at the origin, with no DeskPad offset and no shared cursor.</p>
+        </div>
+        <div class="grid cols-2">
+          <div class="card">
+            <h3>Audit before you change anything</h3>
+            <p><code>ghostdesk automation check</code> reports every display's logical size, pixel size, scale, origin, main flag and refresh rate, then checks Accessibility, Post Events, Input Monitoring and Screen Recording for the helper process.</p>
+            <h3 style="margin-top: var(--s5)">Configure and test</h3>
+            <p><code>automation setup</code> sets 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768, and requires the main display at <code>(0, 0)</code>. <code>automation test</code> opens a full-screen target in the monitor and checks that real synthetic clicks land within 2 px.</p>
+          </div>
+          <div class="code">
+            <button class="btn copy" type="button" data-copy="automation-sample">Copy</button>
+            <pre id="automation-sample"># Inspect the current login session (read-only)
+ghostdesk automation check
+
+# Configure a monitor: 1x, 60 Hz, 1920x1080, main at (0, 0)
+ghostdesk -m 1 automation setup --resolution 1920x1080
+# Lower rendering load option
+ghostdesk -m 1 automation setup --resolution 1366x768
+
+# Audit inside the monitor and test synthetic clicks
+ghostdesk -m 1 automation check
+ghostdesk -m 1 automation test --target 0,0 --target 960,540
+
+# Run the macro unchanged inside its own session
+ghostdesk -m 1 exec "/path/to/your-macro"</pre>
+          </div>
+        </div>
+        <p class="lead" style="margin-top: var(--s5)">Read the full guide: <a href="https://github.com/ashtonfang1/ghostdesk/blob/main/docs/MAC_AUTOMATION.md">docs/MAC_AUTOMATION.md</a>. It covers permissions, the host-display limit, and when a UTM or Tart virtual machine is the better fit.</p>
+      </div>
+    </section>
+
+    <section id="features" class="alt">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Features</p>
@@ -127,19 +161,19 @@ ghostdesk -m "Agent 1" peek --open /tmp/agent1.png</pre>
         </div>
         <div class="grid cols-3">
           <div class="card"><h3>Your desktop is protected</h3><p>Monitor 0 is your own desktop. GhostDesk never stops, hides, resizes or removes it, and refuses any command that tries.</p></div>
-          <div class="card"><h3>A strict memory gate</h3><p>Before every create or start, GhostDesk reads live memory and keeps 2 GiB free for macOS. If it does not fit, it says no and shows what would. There is no override.</p></div>
-          <div class="card"><h3>Real isolation by session</h3><p>Each monitor is a separate macOS user with its own Dock, windows, clipboard, browser profiles, workspace and job queue.</p></div>
+          <div class="card"><h3>A strict memory gate</h3><p>Before every create or start, GhostDesk reads live memory and pressure, keeps 2 GiB free for macOS, and says no when the monitor does not fit. There is no override.</p></div>
+          <div class="card"><h3>Real isolation by session</h3><p>Each monitor is a separate macOS user with its own Aqua session, Dock, windows, cursor, clipboard, browser profiles, workspace and job queue.</p></div>
+          <div class="card"><h3>Automation environment tools</h3><p>Audit displays and permissions, set a 1920x1080 or 1366x768 1x 60 Hz display at the origin, and prove clicks land with an app-agnostic probe.</p></div>
           <div class="card"><h3>Fast by default</h3><p>New monitors use 1280x720 at 30 Hz without HiDPI, reduced motion and a static wallpaper, because Screen Sharing is limited by CPU, not memory.</p></div>
           <div class="card"><h3>F9 viewer control</h3><p>One key hides or shows the viewer. While it is visible your cursor stays inside it. The helper also picks Adaptive Quality in GhostDesk viewers.</p></div>
-          <div class="card"><h3>Made for automation</h3><p>Run commands, start background jobs, push files, set per-monitor secrets, click, take screenshots and record, all from the command line or the app.</p></div>
-          <div class="card"><h3>Native Mac app</h3><p>A menu bar app and a main window for setup checks, memory, monitors, logs and diagnostics, with light and dark appearance and full keyboard control.</p></div>
-          <div class="card"><h3>Plain error messages</h3><p>When something fails you get what happened, why and what to do next, with a button to copy the details.</p></div>
-          <div class="card"><h3>Local-first</h3><p>No account, no cloud relay. The viewer tunnel binds to 127.0.0.1 and the app talks to a local engine.</p></div>
+          <div class="card"><h3>Made for agents</h3><p>Run commands, start background jobs, push files, set per-monitor secrets, click, take screenshots and record, all from the CLI or local dashboard.</p></div>
+          <div class="card"><h3>Local dashboard and app window</h3><p><code>ghostdesk ui</code> serves the dashboard on localhost. On macOS the installer also builds GhostDesk Sessions.app, a native window shell when the compiler is available.</p></div>
+          <div class="card"><h3>Plain error messages</h3><p>When something fails you get what happened, why and what to do next, with a RAM refusal that lists the options that fit right now.</p></div>
         </div>
       </div>
     </section>
 
-    <section id="security" class="alt">
+    <section id="security">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Security and privacy</p>
@@ -149,19 +183,20 @@ ghostdesk -m "Agent 1" peek --open /tmp/agent1.png</pre>
           <ul class="checks">
             <li>Never stores your Mac login password. When you type it, it goes to macOS tools over standard input and is not written to disk or logs.</li>
             <li>Each monitor runs as its own local macOS user. Your home folder is locked to mode 700 so those users cannot read it.</li>
+            <li>Monitor metadata is host-owned with least-privilege ACLs. GhostDesk reads config files without evaluating them.</li>
             <li>The Screen Sharing tunnel listens on 127.0.0.1 only. A viewer will not open while its monitor is offline, so it cannot show a mirror of your screen.</li>
-            <li>The local dashboard binds to 127.0.0.1 and needs a private per-run token.</li>
+            <li>The local dashboard binds to 127.0.0.1 and needs a private per-run token. Monitor 0 actions are rejected.</li>
           </ul>
           <div class="card">
             <h3>An honest limit</h3>
-            <p>Isolation comes from separate macOS user accounts and sessions. It is not a virtual machine or a hypervisor. Do not treat a monitor as a sandbox for code you do not trust.</p>
-            <p style="margin-top: var(--s3)">The F9 helper needs the Accessibility permission. It reads no screen content and sends no keystrokes or clicks.</p>
+            <p>Isolation comes from separate macOS user accounts and Aqua sessions. It is not a virtual machine or a hypervisor. Do not treat a monitor as a sandbox for code you do not trust. Use UTM or Tart when you need guest-level isolation.</p>
+            <p style="margin-top: var(--s3)">The F9 helper needs Accessibility. It reads no screen content and sends no keystrokes or clicks. Permissions for your macro belong to the helper, terminal or app that runs it inside the monitor.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="requirements">
+    <section id="requirements" class="alt">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Requirements</p>
@@ -170,43 +205,46 @@ ghostdesk -m "Agent 1" peek --open /tmp/agent1.png</pre>
         <div class="grid cols-2">
           <ul class="checks">
             <li>macOS 12 or later, on Apple Silicon or Intel.</li>
-            <li>Xcode Command Line Tools (provides Python 3 and the compiler for the native helpers).</li>
+            <li>Xcode Command Line Tools: provides the compiler for native helpers and usually Python 3.</li>
             <li>Remote Login and Screen Sharing turned on in System Settings, with Remote Management off.</li>
-            <li>An administrator password, once per monitor, to create its macOS account.</li>
+            <li>An administrator account to create each monitor's local macOS user.</li>
+            <li>Accessibility for the F9 helper, and the privacy grants your macro needs inside its monitor.</li>
           </ul>
           <div class="card">
             <h3>Memory</h3>
-            <p>The engine reserves about 1.9 GiB for a light 720p monitor and about 2.7 GiB for a standard one, rising to about 4.5 GiB for a heavy 4K HiDPI one, plus 2 GiB always kept free for macOS. These are the engine's reservation budgets, not benchmarks. macOS also limits how many graphical sessions can run at once.</p>
+            <p>The engine reserves about 1.9 GiB for a light 720p monitor, about 2.7 GiB for a standard one, and about 4.5 GiB for a heavy 4K HiDPI one, plus 2 GiB always kept free for macOS. These are planning budgets from the RAM gate, not measured timings. macOS also limits how many graphical login sessions can run at once.</p>
           </div>
         </div>
       </div>
     </section>
 
-    <section id="faq" class="alt">
+    <section id="faq">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">FAQ</p>
           <h2>Questions, answered plainly.</h2>
         </div>
-        <details><summary>Is this a virtual machine?</summary><p>No. Each monitor is a separate macOS user session on your Mac with a virtual display attached. That is lighter than a VM, but it is not VM-level isolation.</p></details>
+        <details><summary>Is this a virtual machine?</summary><p>No. Each monitor is a separate macOS user session on your Mac with a virtual display attached. That is lighter than a VM, but it is not VM-level isolation. For untrusted code, use UTM or Tart.</p></details>
         <details><summary>Do I need a second Mac?</summary><p>No. Everything runs on the Mac you already have.</p></details>
-        <details><summary>Will an agent touch my desktop or cursor?</summary><p>Commands aimed at a monitor run inside that monitor's own session. Your desktop is Monitor 0 and is read-only to GhostDesk. The viewer is a Screen Sharing window on your desktop, and F9 hides it.</p></details>
-        <details><summary>How many monitors can I run?</summary><p>There is no fixed limit in GhostDesk. Live memory decides, through the memory gate, and macOS has its own ceiling on simultaneous graphical sessions.</p></details>
+        <details><summary>Will an agent or macro touch my desktop or cursor?</summary><p>Commands aimed at a monitor run inside that monitor's own session. Your desktop is Monitor 0 and is read-only to GhostDesk. The viewer is a Screen Sharing window on your desktop, and F9 hides it. While the viewer is hidden, the monitor keeps its own cursor and focus.</p></details>
+        <details><summary>Will my existing CLI macro work unchanged?</summary><p>If it runs inside the monitor, it sees a normal macOS desktop. Use <code>ghostdesk -m 1 automation setup</code> for a 1920x1080 or 1366x768, 1x, 60 Hz display whose main origin is <code>(0, 0)</code>, then run the macro with <code>ghostdesk -m 1 exec</code>. No macro edits are needed.</p></details>
+        <details><summary>How many monitors can I run?</summary><p>There is no fixed limit in GhostDesk. Live memory decides through the RAM gate, and macOS has its own ceiling on simultaneous graphical sessions.</p></details>
         <details><summary>What happens to my Mac password?</summary><p>GhostDesk never stores it. Creating a monitor uses the standard macOS administrator prompt. If you choose to give a monitor your Mac password as its login password, it is passed once over standard input and not saved.</p></details>
-        <details><summary>Why is the viewer slow sometimes?</summary><p>Screen Sharing encodes pixels on the CPU, so bigger screens, HiDPI, higher refresh rates and desktop animations cost more. New monitors start at the fastest settings, and a Speed action reapplies them.</p></details>
-        <details><summary>Will it work with my agent framework?</summary><p>GhostDesk is a command line tool plus an app. Any agent or script that can run shell commands can drive a monitor.</p></details>
-        <details><summary>Is it available to download?</summary><p>Not yet. It is pre-release. You can build it from source on a Mac today. A signed and notarized download will be linked here once that build has been verified on a Mac.</p></details>
-        <details><summary>What is the license?</summary><p>The source code is MIT licensed.</p></details>
+        <details><summary>Why is the viewer slow sometimes?</summary><p>Screen Sharing encodes pixels on the CPU, so bigger screens, HiDPI, higher refresh rates and desktop animations cost more. New monitors start at the fastest settings, and a Speed action reapplies them. For automation that needs 60 Hz at 1080p, use the hidden viewer and watch CPU in <code>ghostdesk perf</code>.</p></details>
+        <details><summary>Is there a signed download?</summary><p>No. GhostDesk is MIT-licensed source. Download the release ZIP or clone the repository, then run <code>./install.sh</code> on your Mac. It compiles the native helpers locally with Xcode Command Line Tools. A signed and notarized app is not part of this release.</p></details>
+        <details><summary>What is the license?</summary><p>The source code is MIT licensed. See the LICENSE file on GitHub.</p></details>
       </div>
     </section>
 
-    <section id="early-access">
+    <section id="download" class="alt">
       <div class="wrap" style="text-align: center">
-        <p class="eyebrow">Early access</p>
+        <p class="eyebrow">Get GhostDesk</p>
         <h2>Try GhostDesk on your Mac.</h2>
-        <p class="lead" style="margin-inline: auto">GhostDesk is pre-release software. Ask for early access and you will get the source and install steps, and the signed app when it is ready.</p>
+        <p class="lead" style="margin-inline: auto">Download the source, read the automation guide, and open an issue if something does not work on your Mac. Contributions are welcome.</p>
         <div class="cta-row" style="justify-content: center">
-          <a class="btn primary" href="{{CTA_URL}}">Get early access</a>
+          <a class="btn primary" href="{{CTA_URL}}">Download source</a>
+          <a class="btn" href="https://github.com/ashtonfang1/ghostdesk">View on GitHub</a>
+          <a class="btn" href="https://github.com/ashtonfang1/ghostdesk/blob/main/docs/MAC_AUTOMATION.md">Read the automation guide</a>
         </div>
       </div>
     </section>
@@ -215,7 +253,7 @@ ghostdesk -m "Agent 1" peek --open /tmp/agent1.png</pre>
   <footer>
     <div class="wrap">
       <p>GhostDesk. Your Mac, multiplied. Give every agent its own desktop.</p>
-      <p>GhostDesk is independent software and is not affiliated with Apple Inc. macOS, Mac, Screen Sharing and Apple silicon are trademarks of Apple Inc.</p>
+      <p>GhostDesk is independent software and is not affiliated with Apple Inc. macOS, Mac, Screen Sharing and Apple Silicon are trademarks of Apple Inc.</p>
     </div>
   </footer>
 </body>

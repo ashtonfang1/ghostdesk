@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Automation display setup guide
+    url: https://github.com/ashtonfang1/ghostdesk/blob/main/docs/MAC_AUTOMATION.md
+    about: Display audit, 1920x1080 / 1366x768 at 60 Hz setup, permissions, click test and isolation options.
+  - name: Security policy
+    url: https://github.com/ashtonfang1/ghostdesk/blob/main/SECURITY.md
+    about: How to report a security problem without posting sensitive details in public.

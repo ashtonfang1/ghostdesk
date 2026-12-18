@@ -4,7 +4,7 @@ Thanks for helping improve GhostDesk.
 
 ## Report a bug
 
-Open an issue and include:
+Open an issue using the bug report template and include:
 
 - Your macOS version and chip (Apple Silicon or Intel).
 - What you ran and what you expected to happen.
@@ -21,19 +21,23 @@ Remove personal paths, tokens, and screenshots before you post.
 4. Run the checks that apply to your change:
 
    ```bash
-   for f in bin/ghostdesk install.sh uninstall.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
-   python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
-   node --check ui/app.js
-   # on macOS with Xcode Command Line Tools:
+   bash scripts/check.sh
+   ```
+
+   On Linux this runs shell syntax (when zsh is installed), Python compile, JS syntax, unit tests and the site build. On macOS it also compiles every native helper. You can run the helper compiles yourself:
+
+   ```bash
    clang -O2 -fobjc-arc -framework Foundation -framework CoreGraphics src/vdisplay.m -o /tmp/vdisplay
+   clang -O2 -fobjc-arc -framework Foundation -framework ApplicationServices src/permissions.m -o /tmp/ghostdesk-permissions
    clang -O2 -fobjc-arc -framework Cocoa -framework Carbon -framework ApplicationServices src/hotkey.m -o /tmp/ghostdesk-hotkey
    clang -O2 -framework CoreGraphics -framework ApplicationServices src/gclick.m -o /tmp/gclick
+   clang -O2 -fobjc-arc -framework Cocoa -framework CoreGraphics -framework ApplicationServices src/clickprobe.m -o /tmp/ghostdesk-clickprobe
    clang -O2 -fobjc-arc -framework Cocoa src/wallpaper.m -o /tmp/ghostdesk-wallpaper
    ```
 
-5. Test on a real Mac when you change `install.sh`, `runner.sh`, `bin/ghostdesk`, `scripts/speed.sh`, `src/vdisplay.m`, `src/hotkey.m`, `src/gclick.m`, `src/wallpaper.m`, `src/sessionui.m`, or the web app. For non-macOS development, the RAM guard and CLI accept fake telemetry commands in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides. Say what you tested in the merge request.
+5. Test on a real Mac when you change `install.sh`, `runner.sh`, `bin/ghostdesk`, `scripts/automation_env.py`, `scripts/speed.sh`, `src/vdisplay.m`, `src/permissions.m`, `src/clickprobe.m`, `src/hotkey.m`, `src/gclick.m`, `src/wallpaper.m`, `src/sessionui.m`, or the web app. For non-macOS development, the RAM guard and CLI accept fake telemetry commands in `PATH` and `GHOSTDESK_GLOBAL_DIR` / `GHOSTDESK_USERS_ROOT` overrides. Say what you tested in the pull request.
 
-6. Open a merge request with a short description of the problem and the fix.
+6. Open a pull request with a short description of the problem and the fix.
 
 ## Never commit secrets
 
@@ -44,4 +48,5 @@ Do not commit `.env` files, API keys, `profile.json`, SSH keys, `monitor.env`, `
 - Better Aqua session-limit detection and diagnostics on high-RAM Macs.
 - More accurate RAM calibration across Apple Silicon and Intel Macs.
 - Accessibility and UI refinements for the web app.
-- Tests for `ram_guard.py` calculation edge cases.
+- Tests for `ram_guard.py` and automation audit calculation edge cases.
+- Reports from real Macs for `ghostdesk automation check` and `automation test`.

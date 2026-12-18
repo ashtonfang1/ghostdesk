@@ -14,6 +14,20 @@ ghostdesk [-m <ID|name>] <command> [options]
 - `-m 0` targets **Monitor 0** (host console). Only `status` is allowed; every mutating command exits `1`.
 - Installed binary: `/Users/Shared/ghostdesk/bin/ghostdesk` (a `ghostdesk` symlink is placed on your `PATH` by `install.sh`).
 
+## Automation environment (`automation`)
+
+Audit the display and privacy permissions, configure a virtual monitor for an existing macro, and test synthetic clicks without changing the macro. Full guide: [MAC_AUTOMATION.md](MAC_AUTOMATION.md).
+
+| Command | Description |
+| :--- | :--- |
+| `ghostdesk automation check [--json]` | Read-only audit of the current login session: display logical/pixel size, origin, main flag, refresh rate, 1x/HiDPI, and Accessibility, Post Events, Input Monitoring, Screen Recording for the helper process. |
+| `ghostdesk -m <ID> automation check [--json]` | Runs the same audit inside that monitor's Aqua session (`--inside` internally) and compares the main display with `display.env`. Requires the monitor to be online. |
+| `ghostdesk -m 0 automation check` | Read-only host audit using the same format as `check` without a monitor. |
+| `ghostdesk -m <ID> automation setup [--resolution 1920x1080\|1366x768] [--json]` | Requires an online monitor. Runs `speed --resolution ... --refresh 60` (non-HiDPI), waits for `ACTIVE <W>x<H>@60Hz 1x`, then verifies main at `(0, 0)`. Permissions are reported but do not fail display setup. |
+| `ghostdesk -m <ID> automation test [--target X,Y ...] [--timeout SECONDS] [--json]` | Runs `ghostdesk-clickprobe` inside the monitor. Default targets are `(0, 0)` and the display center. Opens a full-screen target window, clicks with real `gclick`, and passes when every click lands within 2 px. |
+
+Exit codes: `0` pass, `1` check/test failed, `2` usage or prerequisite error (monitor offline, helper missing). `--json` returns the full report. `ghostdesk-permissions --request` shows the macOS prompts for the helper; `ghostdesk -m <ID> permissions` opens the monitor's panes.
+
 ## Monitor 0 (host)
 
 ```bash
