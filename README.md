@@ -17,7 +17,7 @@ GhostDesk turns one Mac into a multi-desktop command center. **Monitor 0 is your
 
 GhostDesk is source-distributed and MIT licensed. There is no signed app installer yet.
 
-**Option A: download the source archive.** Open [Releases](https://github.com/ashtonfang1/ghostdesk/releases/latest), download the **Source code (zip)** archive, unzip it, then run it with `bash` (GitHub source archives do not keep executable bits):
+**Option A: download the source archive.** Open [Releases](https://github.com/ashtonfang1/ghostdesk/releases/latest), download the **Source code (zip)** archive, unzip it, then:
 
 ```bash
 cd ghostdesk-4.1.0
