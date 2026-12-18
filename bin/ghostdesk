@@ -3,7 +3,7 @@
 # Monitor 0 is the host's original login session (read-only, protected).
 # Virtual monitors 1..N are isolated macOS Aqua sessions gated strictly by live RAM.
 
-GHOSTDESK_VERSION="4.1.0"
+GHOSTDESK_VERSION="4.2.0"
 # Fastest default display: the smallest standard HD size keeps Screen Sharing
 # encoding/decoding light. Pass --resolution to choose a bigger screen.
 FAST_VD_WIDTH=1280
@@ -2278,10 +2278,15 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
 Diagnostics:
   doctor                                  Verify sharing ports, SSH keys, RAM guard, display & permissions
   perf                                    Show display load, Screen Sharing quality, top CPU processes & lag tips
+  automation start [--resolution 1920x1080|1366x768] [--macro PATH] [--background]
+                                          Guided setup: create/reuse a monitor, sign in, set 1x 60 Hz at (0, 0),
+                                          grant permissions, test clicks, hide the viewer, run your macro
+  automation run <local_path|command> [args...]
+                                          Copy a macro into the monitor and run it unchanged in its session
   automation check                        Audit displays, scaling, refresh, (0, 0) origin & permissions
-  automation setup -m <ID> [--resolution 1920x1080|1366x768]
-                                          Configure a monitor display: 1x, 60 Hz, main at (0, 0)
-  automation test -m <ID>                 Run an app-agnostic synthetic click self-test in a monitor
+  automation setup [--resolution 1920x1080|1366x768]
+                                          Configure the default (or -m) monitor: 1x, 60 Hz, main at (0, 0)
+  automation test [-m <ID>] [--target X,Y]  Run an app-agnostic synthetic click self-test in a monitor
   version                                 Show GhostDesk version
   help                                    Show this help message
 
@@ -2394,7 +2399,23 @@ case "${1:-}" in
         AUTO_ARGS+=(--monitor "$AUTO_MID")
       fi
     fi
-    "$PYTHON_BIN" "$AUTO_SCRIPT" "$@" "${AUTO_ARGS[@]}"
+    if [ $# -eq 0 ]; then
+      "$PYTHON_BIN" "$AUTO_SCRIPT"
+      exit $?
+    fi
+    AUTO_SUB="$1"
+    shift
+    case "$AUTO_SUB" in
+      -h|--help)
+        "$PYTHON_BIN" "$AUTO_SCRIPT" "$AUTO_SUB"
+        ;;
+      *)
+        # Subcommand first, then GhostDesk's hidden options, then user options.
+        # This lets `automation run <path> <macro args...>` pass everything after
+        # the path to the macro without swallowing the hidden options.
+        "$PYTHON_BIN" "$AUTO_SCRIPT" "$AUTO_SUB" "${AUTO_ARGS[@]}" "$@"
+        ;;
+    esac
     exit $?
     ;;
 

@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""GhostDesk automation environment audit, setup and click self-test.
+"""GhostDesk automation environment audit, guided setup, macro run and click test.
 
 Runs on macOS and uses only the Python standard library.
 
+    ghostdesk automation start --resolution 1920x1080
+    ghostdesk automation start --resolution 1366x768 --macro /path/to/macro
     ghostdesk automation check
     ghostdesk -m 1 automation setup --resolution 1920x1080
-    ghostdesk -m 1 automation setup --resolution 1366x768
     ghostdesk -m 1 automation check --json
     ghostdesk -m 1 automation test
-    ghostdesk -m 1 automation test --target 0,0 --target 960,540
+    ghostdesk -m 1 automation run /path/to/macro -- --flag
 
-`check` inspects the current session, or the selected monitor's own Aqua
-session. `setup` reconfigures a virtual monitor display and verifies it.
-`test` runs an app-agnostic full-screen click target inside the monitor.
+`start` is the guided path: it finds or creates a monitor, sets a login
+password when needed, boots and waits for sign-in, applies the display
+settings, guides permission grants, runs the click self-test, hides the viewer,
+and optionally copies in and runs a macro. `check` inspects the current session,
+or the selected monitor's own Aqua session. `setup` reconfigures a virtual
+monitor display and verifies it. `test` runs an app-agnostic full-screen click
+target inside the monitor. `run` copies a macro into the monitor workspace and
+runs it unchanged in the monitor's own session.
 """
 
 from __future__ import annotations
@@ -29,11 +35,25 @@ import sys
 import time
 from pathlib import Path
 
-TOOL_VERSION = "1.0"
+TOOL_VERSION = "1.1"
 DEFAULT_RESOLUTION = (1920, 1080)
 SMALL_RESOLUTION = (1366, 768)
 AUTOMATION_REFRESH = 60
 TOLERANCE_NOTE = "2 px"
+MAC_PASSWORD_MARKER = "__MAC_LOGIN_PASSWORD__"
+DEFAULT_MONITOR_NAME = "Macro box"
+RUN_JOB_NAME = "macro"
+START_POLL_SECONDS = 1.0
+MAX_PROMPT_LOOPS = 12
+HARD_BOOT_FAILURES = (
+    "was not created",
+    "has no login password set",
+    "was not started. Nothing was changed",
+    "Remote Login (SSH) or Screen Sharing is currently OFF",
+    "Failed to open loopback SSH tunnel",
+    "Unknown monitor",
+    "No monitor selected",
+)
 
 PERMISSIONS = (
     ("accessibility", "Accessibility (control apps)"),
@@ -480,6 +500,9 @@ def render_check(report: dict, title: str | None = None) -> None:
     print("Result: " + ("PASS" if report.get("ok") else "FAIL"))
     if not report.get("ok"):
         print("Fix failing items above, then run the same check again.")
+    if report.get("context") == "host-session":
+        print("Next: ghostdesk automation start --resolution 1920x1080   "
+              "(one guided setup in a separate monitor session; your host stays unchanged)")
 
 
 def gd_env(args) -> dict:
@@ -493,7 +516,62 @@ def monitor_exists(global_dir: str, monitor: int) -> bool:
     return (Path(global_dir) / "monitors" / f"m{monitor}" / "monitor.env").is_file()
 
 
-def get_monitor_status(args, monitor: int) -> tuple[bool | None, str]:
+def list_monitor_ids(global_dir: str) -> list[int]:
+    base = Path(global_dir) / "monitors"
+    if not base.is_dir():
+        return []
+    ids: list[int] = []
+    for entry in base.iterdir():
+        name = entry.name
+        if name.startswith("m") and name[1:].isdigit() and (entry / "monitor.env").is_file():
+            mid = int(name[1:])
+            if mid > 0:
+                ids.append(mid)
+    return sorted(ids)
+
+
+def default_monitor_id(global_dir: str) -> int | None:
+    ids = list_monitor_ids(global_dir)
+    if not ids:
+        return None
+    raw = ""
+    try:
+        raw = (Path(global_dir) / "default_monitor").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
+    if raw:
+        numeric = raw[1:] if raw.startswith("m") and raw[1:].isdigit() else raw
+        if numeric.isdigit() and int(numeric) in ids:
+            return int(numeric)
+        lowered = raw.lower()
+        for mid in ids:
+            env = read_env_file(Path(global_dir) / "monitors" / f"m{mid}" / "monitor.env")
+            names = {env.get("NAME", "").lower(), env.get("LABEL", "").lower(), env.get("BG_USER", "").lower()}
+            if lowered in names:
+                return mid
+    return ids[0]
+
+
+def monitor_user(global_dir: str, monitor: int) -> str:
+    env = read_env_file(Path(global_dir) / "monitors" / f"m{monitor}" / "monitor.env")
+    return env.get("BG_USER") or f"ghostdesk{monitor}"
+
+
+def read_login_password(global_dir: str, monitor: int) -> tuple[str, str]:
+    """Return (kind, password): kind is 'none', 'stored' or 'mac'."""
+    path = Path(global_dir) / "monitors" / f"m{monitor}" / "login_password"
+    try:
+        raw = path.read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return "none", ""
+    if not raw:
+        return "none", ""
+    if raw == MAC_PASSWORD_MARKER:
+        return "mac", ""
+    return "stored", raw
+
+
+def get_monitor_status_data(args, monitor: int) -> tuple[dict | None, str]:
     try:
         proc = _run([args.ghostdesk, "-m", str(monitor), "status", "--json"], timeout=12, env=gd_env(args))
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -501,7 +579,38 @@ def get_monitor_status(args, monitor: int) -> tuple[bool | None, str]:
     data = extract_json(proc.stdout)
     if proc.returncode != 0 or data is None:
         return None, (proc.stderr or proc.stdout or "ghostdesk status failed").strip()
+    return data, ""
+
+
+def get_monitor_status(args, monitor: int) -> tuple[bool | None, str]:
+    data, error = get_monitor_status_data(args, monitor)
+    if data is None:
+        return None, error
     return bool(data.get("online")), ""
+
+
+def run_cli(args, *cmd: str, timeout: float = 30.0) -> subprocess.CompletedProcess:
+    return _run([args.ghostdesk, *cmd], timeout=timeout, env=gd_env(args))
+
+
+def combined_output(proc: subprocess.CompletedProcess) -> str:
+    return ((proc.stdout or "") + (proc.stderr or "")).strip()
+
+
+def resolve_target_monitor(args) -> tuple[int | None, str]:
+    """Use -m when given, otherwise the default monitor (then lowest ID)."""
+    if getattr(args, "monitor", None):
+        if args.monitor <= 0:
+            return None, "Monitor 0 is your host desktop. Choose a virtual monitor with -m <ID>."
+        if not monitor_exists(args.global_dir, args.monitor):
+            return None, (f"Monitor {args.monitor} does not exist. Run 'ghostdesk monitors', "
+                          "or omit -m to use the default monitor.")
+        return args.monitor, ""
+    mid = default_monitor_id(args.global_dir)
+    if mid is None:
+        return None, ("No virtual monitor exists yet. Run 'ghostdesk automation start --resolution 1920x1080' "
+                      "to create one and set it up.")
+    return mid, ""
 
 
 def installed_helper(global_dir: str, name: str) -> Path:
@@ -535,13 +644,19 @@ def run_inside_check(args, monitor: int) -> tuple[dict | None, int, str]:
     return data, 0 if data.get("ok") else 1, ""
 
 
+def pending_permission_names(report: dict | None) -> list[str]:
+    return [c["name"] for c in (report or {}).get("checks", [])
+            if c.get("group") == "permissions" and not c["ok"]]
+
+
 def permission_todo(args, report: dict) -> list[str]:
     lines = []
-    failed = [c["name"] for c in report.get("checks", []) if c["group"] == "permissions" and not c["ok"]]
-    if failed:
-        mid = args.monitor
+    if pending_permission_names(report):
+        mid = report.get("monitor") or args.monitor
         lines.append(f"Open the permission panes inside the monitor: ghostdesk -m {mid} permissions")
-        lines.append(f"Enable Accessibility/Post Events and Input Monitoring, then rerun: ghostdesk -m {mid} automation check")
+        lines.append(f"Enable Accessibility/Post Events, Input Monitoring and Screen Recording, then rerun: "
+                     f"ghostdesk automation start --resolution {report.get('expected', {}).get('width', 1920)}x"
+                     f"{report.get('expected', {}).get('height', 1080)}")
     return lines
 
 
@@ -590,63 +705,69 @@ def wait_for_display_state(args, monitor: int, width: int, height: int, refresh:
     return False, last
 
 
-def cmd_setup(args) -> int:
-    if not args.monitor or args.monitor <= 0:
-        return fail(args, "Choose a monitor: ghostdesk -m <ID> automation setup [--resolution 1920x1080|1366x768].", 2)
-    try:
-        width, height = normalize_resolution(args.resolution)
-    except ValueError as exc:
-        return fail(args, str(exc), 2)
-    monitor = args.monitor
-    if not monitor_exists(args.global_dir, monitor):
-        return fail(args, f"Monitor {monitor} does not exist. Run 'ghostdesk monitors'.", 2)
-    if not installed_helper(args.global_dir, "ghostdesk-automation").is_file():
-        return fail(args, "Installed automation helper is missing. Run ./install.sh first.", 2)
-    online, error = get_monitor_status(args, monitor)
-    if online is None:
-        return fail(args, error, 2)
-    if not online:
-        return fail(args, f"Monitor {monitor} is offline. Boot it and sign in first: ghostdesk -m {monitor} boot", 2)
-
+def perform_display_setup(args, monitor: int, width: int, height: int,
+                          refresh: int = AUTOMATION_REFRESH,
+                          state_timeout: float = 12.0) -> tuple[dict | None, str]:
+    """Apply `speed`, wait for the live state, and verify inside the monitor."""
     speed_output = ""
     try:
         proc = _run([args.ghostdesk, "-m", str(monitor), "speed", "--resolution", f"{width}x{height}",
-                     "--refresh", str(AUTOMATION_REFRESH)], timeout=90, env=gd_env(args))
+                     "--refresh", str(refresh)], timeout=90, env=gd_env(args))
         speed_output = ((proc.stdout or "") + (proc.stderr or "")).strip()
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return fail(args, f"Could not apply the display settings: {exc}", 2)
+        return None, f"Could not apply the display settings: {exc}"
 
-    state_ok, state_text = wait_for_display_state(args, monitor, width, height, AUTOMATION_REFRESH)
+    state_ok, state_text = wait_for_display_state(args, monitor, width, height, refresh, timeout=state_timeout)
     report, _code, error = run_inside_check(args, monitor)
     if report is None:
-        return fail(args, error, 2)
+        return None, error
     display_ok = display_only_ok(report.get("checks", []))
-    permission_pending = [c["name"] for c in report.get("checks", [])
-                          if c.get("group") == "permissions" and not c["ok"]]
-    result = {
+    return {
         "schema_version": 1,
         "tool": "ghostdesk-automation",
         "command": "setup",
         "ok": bool(display_ok and state_ok),
         "monitor": monitor,
         "resolution": f"{width}x{height}",
-        "refresh_hz": AUTOMATION_REFRESH,
+        "refresh_hz": refresh,
         "hidpi": False,
         "hdr": "off (virtual displays do not expose HDR)",
         "display_state": state_text,
         "display_ok": display_ok,
         "state_ok": state_ok,
-        "permissions_pending": permission_pending,
+        "permissions_pending": pending_permission_names(report),
         "speed_output": speed_output,
         "check": report,
-    }
+    }, ""
+
+
+def cmd_setup(args) -> int:
+    try:
+        width, height = normalize_resolution(args.resolution)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    monitor, error = resolve_target_monitor(args)
+    if monitor is None:
+        return fail(args, error, 2)
+    if not installed_helper(args.global_dir, "ghostdesk-automation").is_file():
+        return fail(args, "Installed automation helper is missing. Run ./install.sh first.", 2)
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if not online:
+        return fail(args, f"Monitor {monitor} is offline. Boot it and sign in first: ghostdesk -m {monitor} boot "
+                          f"(or run 'ghostdesk automation start')", 2)
+    result, error = perform_display_setup(args, monitor, width, height)
+    if result is None:
+        return fail(args, error, 2)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["ok"] else 1
+    report = result["check"]
     print(f"== Automation display setup: Monitor {monitor} ==")
     print(f"Requested: {width}x{height}, 1x, {AUTOMATION_REFRESH} Hz, HDR off")
-    print(f"Live state: {state_text or 'unknown'}")
-    if not state_ok:
+    print(f"Live state: {result['display_state'] or 'unknown'}")
+    if not result["state_ok"]:
         print(f"[FAIL] The display did not report ACTIVE {width}x{height}@{AUTOMATION_REFRESH}Hz 1x.")
         print("       Run 'ghostdesk -m <ID> logs' and check that the monitor compiled vdisplay.")
     print("")
@@ -654,7 +775,7 @@ def cmd_setup(args) -> int:
     print("")
     if result["ok"]:
         print("Display setup PASS. The monitor session now has its sole primary display at (0, 0).")
-    if permission_pending:
+    if result["permissions_pending"]:
         print("Display is configured, but permissions still need attention:")
         for line in permission_todo(args, report):
             print(f"  {line}")
@@ -663,39 +784,27 @@ def cmd_setup(args) -> int:
 
 
 def _format_target(value: float) -> str:
-    return str(int(value)) if float(value).is_integer() else f"{value:g}"
+    value = float(value)
+    return str(int(value)) if value.is_integer() else f"{value:g}"
 
 
-def cmd_test(args) -> int:
-    if not args.monitor or args.monitor <= 0:
-        return fail(args, "Choose a monitor: ghostdesk -m <ID> automation test [--target X,Y].", 2)
-    monitor = args.monitor
-    if not monitor_exists(args.global_dir, monitor):
-        return fail(args, f"Monitor {monitor} does not exist. Run 'ghostdesk monitors'.", 2)
+def probe_click_targets(args, monitor: int, target_values: list[str] | None = None,
+                        click_timeout: float = 10.0) -> tuple[dict | None, str]:
+    """Run the click probe inside an online monitor. Returns (result, error)."""
     clickprobe = installed_helper(args.global_dir, "ghostdesk-clickprobe")
     gclick = installed_helper(args.global_dir, "gclick")
-    if not (clickprobe.is_file() and os.access(clickprobe, os.X_OK)):
-        return fail(args, f"Click probe helper is missing: {clickprobe}. Run ./install.sh first.", 2)
-    if not (gclick.is_file() and os.access(gclick, os.X_OK)):
-        return fail(args, f"Click helper is missing: {gclick}. Run ./install.sh first.", 2)
-    online, error = get_monitor_status(args, monitor)
-    if online is None:
-        return fail(args, error, 2)
-    if not online:
-        return fail(args, f"Monitor {monitor} is offline. Run 'ghostdesk -m {monitor} boot' first.", 2)
-
     env_path = Path(args.global_dir) / "monitors" / f"m{monitor}" / "display.env"
     expected = expected_from_display_env(env_path)
     width = int(expected["width"])
     height = int(expected["height"])
     try:
-        targets = parse_targets(args.target, [(0.0, 0.0), (float(width // 2), float(height // 2))])
+        targets = parse_targets(target_values, [(0.0, 0.0), (float(width // 2), float(height // 2))])
     except ValueError as exc:
-        return fail(args, str(exc), 2)
+        return None, str(exc)
     for x, y in targets:
         if x < 0 or y < 0 or x >= width or y >= height:
-            return fail(args, f"Target {_format_target(x)},{_format_target(y)} is outside the configured "
-                              f"display {width}x{height}.", 2)
+            return None, (f"Target {_format_target(x)},{_format_target(y)} is outside the configured "
+                          f"display {width}x{height}.")
 
     result_path = Path(args.global_dir) / "monitors" / f"m{monitor}" / "workspace" / ".automation-clickprobe.json"
     try:
@@ -703,37 +812,39 @@ def cmd_test(args) -> int:
         if result_path.exists():
             result_path.unlink()
     except OSError as exc:
-        return fail(args, f"Could not prepare the result path: {exc}", 2)
+        return None, f"Could not prepare the result path: {exc}"
     targets_arg = ";".join(f"{_format_target(x)},{_format_target(y)}" for x, y in targets)
     inner = " ".join([
         shlex.quote(str(clickprobe)),
         "--gclick", shlex.quote(str(gclick)),
         "--targets", shlex.quote(targets_arg),
-        "--timeout", str(int(args.timeout)),
+        "--timeout", str(int(click_timeout)),
         "--result", shlex.quote(str(result_path)),
     ])
-    data, returncode, error = run_monitor_json_command(args, monitor, inner, timeout=float(args.timeout) + 25)
+    data, _returncode, error = run_monitor_json_command(args, monitor, inner, timeout=float(click_timeout) + 25)
     if data is None and result_path.is_file():
         try:
             data = json.loads(result_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = None
     if data is None:
-        return fail(args, error or "The click probe did not return a result.", 2)
-    passed = bool(data.get("pass"))
-    result = {
+        return None, error or "The click probe did not return a result."
+    return {
         "schema_version": 1,
         "tool": "ghostdesk-automation",
         "command": "test",
-        "ok": passed,
+        "ok": bool(data.get("pass")),
         "monitor": monitor,
         "targets": [{"x": _number(x), "y": _number(y)} for x, y in targets],
         "clickprobe": data,
-    }
-    if args.json:
-        print(json.dumps(result, indent=2, sort_keys=True))
-        return 0 if passed else 1
+    }, ""
 
+
+def render_test_result(result: dict) -> None:
+    monitor = result.get("monitor")
+    data = result.get("clickprobe", {})
+    targets = result.get("targets", [])
+    passed = bool(result.get("ok"))
     print(f"== Synthetic click test: Monitor {monitor} ==")
     screen = data.get("screen", {})
     print("Window:  full-screen GhostDesk click probe inside the monitor's own Aqua session")
@@ -742,7 +853,8 @@ def cmd_test(args) -> int:
           f"main={'yes' if screen.get('main') else 'no'} "
           f"pixels={screen.get('pixel_width')}x{screen.get('pixel_height')} "
           f"refresh={screen.get('refresh_hz')} Hz scale={screen.get('scale')}x")
-    print("Targets: " + ", ".join(f"({_format_target(x)}, {_format_target(y)})" for x, y in targets))
+    print("Targets: " + ", ".join(f"({_format_target(t.get('x', 0))}, {_format_target(t.get('y', 0))})"
+                                  for t in targets))
     for click in data.get("clicks", []):
         target = click.get("target") or "no target"
         print(f"  click {target}: received ({click.get('x')}, {click.get('y')}), "
@@ -755,7 +867,703 @@ def cmd_test(args) -> int:
         print(f"Each click must land within {TOLERANCE_NOTE} of its target on the main display at (0, 0).")
         print(f"Check the display first: ghostdesk -m {monitor} automation check")
         print(f"If gclick lacks permission: ghostdesk -m {monitor} permissions  (enable gclick under Accessibility)")
-    return 0 if passed else 1
+
+
+def cmd_test(args) -> int:
+    monitor, error = resolve_target_monitor(args)
+    if monitor is None:
+        return fail(args, error, 2)
+    clickprobe = installed_helper(args.global_dir, "ghostdesk-clickprobe")
+    gclick = installed_helper(args.global_dir, "gclick")
+    if not (clickprobe.is_file() and os.access(clickprobe, os.X_OK)):
+        return fail(args, f"Click probe helper is missing: {clickprobe}. Run ./install.sh first.", 2)
+    if not (gclick.is_file() and os.access(gclick, os.X_OK)):
+        return fail(args, f"Click helper is missing: {gclick}. Run ./install.sh first.", 2)
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if not online:
+        return fail(args, f"Monitor {monitor} is offline. Run 'ghostdesk -m {monitor} boot' first "
+                          f"(or run 'ghostdesk automation start').", 2)
+    result, error = probe_click_targets(args, monitor, args.target, args.timeout)
+    if result is None:
+        return fail(args, error, 2)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["ok"] else 1
+    render_test_result(result)
+    return 0 if result["ok"] else 1
+
+
+def missing_helpers(global_dir: str) -> list[str]:
+    required = ("ghostdesk-automation", "ghostdesk-permissions", "vdisplay", "ghostdesk-clickprobe", "gclick")
+    missing = []
+    for name in required:
+        path = installed_helper(global_dir, name)
+        if not path.is_file() or (name != "ghostdesk-automation" and not os.access(path, os.X_OK)):
+            missing.append(name)
+    return missing
+
+
+def _emit(args, text: str = "", end: str = "\n") -> None:
+    stream = sys.stderr if getattr(args, "json", False) else sys.stdout
+    print(text, file=stream, end=end, flush=True)
+
+
+def can_prompt(args) -> bool:
+    return bool(not getattr(args, "json", False) and not getattr(args, "no_input", False)
+                and sys.stdin.isatty())
+
+
+def ensure_monitor_for_start(args, width: int, height: int, emit) -> tuple[int | None, bool, str]:
+    """Use -m or the existing default monitor; create Monitor 1 when none exists."""
+    if getattr(args, "monitor", None):
+        if args.monitor <= 0:
+            return None, False, "Monitor 0 is your host desktop. Omit -m to create or reuse a virtual monitor."
+        if not monitor_exists(args.global_dir, args.monitor):
+            return None, False, (f"Monitor {args.monitor} does not exist. Run 'ghostdesk monitors', "
+                                 "or omit -m to let automation start pick or create one.")
+        emit(f"Using existing Monitor {args.monitor}.")
+        return args.monitor, False, ""
+    existing = default_monitor_id(args.global_dir)
+    if existing is not None:
+        emit(f"Using existing Monitor {existing}.")
+        return existing, False, ""
+    before = set(list_monitor_ids(args.global_dir))
+    cmd = ["monitor", "create", "--resolution", f"{width}x{height}", "--profile", args.profile,
+           "--name", args.name, "--random-password"]
+    try:
+        proc = run_cli(args, *cmd, timeout=600)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, False, f"Could not create a monitor: {exc}"
+    new_ids = [mid for mid in list_monitor_ids(args.global_dir) if mid not in before]
+    monitor = min(new_ids) if new_ids else None
+    if monitor is None:
+        match = re.search(r"Created Monitor (\d+)", proc.stdout or "")
+        if match:
+            monitor = int(match.group(1))
+    output = combined_output(proc)
+    if proc.returncode != 0 or monitor is None:
+        detail = output or "monitor create failed without output"
+        return None, False, f"Could not create a monitor:\n{detail}"
+    emit(f"Created Monitor {monitor} '{args.name}' through the RAM gate.")
+    return monitor, True, ""
+
+
+def ensure_login_password(args, monitor: int, emit) -> tuple[str, str, str]:
+    """Return (kind, password, error). Sets a random saved password only when none exists."""
+    kind, password = read_login_password(args.global_dir, monitor)
+    if kind != "none":
+        return kind, password, ""
+    user = monitor_user(args.global_dir, monitor)
+    emit(f"Monitor {monitor} has no saved login password. Setting a random one for {user}...")
+    try:
+        proc = run_cli(args, "monitor", "password", str(monitor), "--reset", "--random", timeout=300)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "none", "", f"Could not set a login password for Monitor {monitor}: {exc}"
+    kind, password = read_login_password(args.global_dir, monitor)
+    if proc.returncode == 0 and kind != "none":
+        return kind, password, ""
+    detail = combined_output(proc)
+    return "none", "", detail or (f"Could not set a login password for Monitor {monitor}. "
+                                     f"Run: ghostdesk monitor password {monitor} --reset --random")
+
+
+def sign_in_text(global_dir: str, monitor: int, kind: str, password: str) -> str:
+    user = monitor_user(global_dir, monitor)
+    if kind == "mac":
+        secret = "your Mac login password"
+    elif kind == "stored" and password:
+        secret = password
+    else:
+        secret = f"(not set; run: ghostdesk monitor password {monitor} --reset --random)"
+    return (f"Sign in to Monitor {monitor} in the Screen Sharing window that opens:\n"
+            f"  Username: {user}\n"
+            f"  Password: {secret}\n"
+            f"Choose \"Log In\" (not \"Share Display\") if asked. The viewer belongs to Monitor {monitor}; "
+            f"your host desktop stays yours.")
+
+
+def ensure_monitor_online(args, monitor: int, wait_seconds: float, on_boot=None) -> tuple[bool, bool, str]:
+    """Start an offline monitor and wait for sign-in. Returns (online, booted_now, error)."""
+    data, error = get_monitor_status_data(args, monitor)
+    if data is None:
+        return False, False, error
+    if data.get("online"):
+        return True, False, ""
+    try:
+        proc = subprocess.Popen(
+            [args.ghostdesk, "-m", str(monitor), "boot"],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=gd_env(args),
+        )
+    except OSError as exc:
+        return False, False, f"Could not start Monitor {monitor}: {exc}"
+
+    if on_boot is not None:
+        time.sleep(min(0.4, START_POLL_SECONDS))
+        if proc.poll() is None:
+            on_boot()
+
+    deadline = time.time() + max(float(wait_seconds), 1.0)
+    boot_output = ""
+    boot_read = False
+    hard_failure = ""
+    online = False
+    last_status_error = ""
+    while time.time() < deadline:
+        time.sleep(START_POLL_SECONDS)
+        data, status_error = get_monitor_status_data(args, monitor)
+        if data is not None and data.get("online"):
+            online = True
+            break
+        if data is None:
+            last_status_error = status_error
+        if proc.poll() is not None and not boot_read:
+            boot_read = True
+            try:
+                boot_output = (proc.stdout.read() if proc.stdout else "") or ""
+            except (OSError, ValueError):
+                boot_output = ""
+            if any(marker in boot_output for marker in HARD_BOOT_FAILURES):
+                hard_failure = boot_output.strip()
+                break
+
+    if online:
+        if proc.poll() is None:
+            try:
+                proc.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                pass
+    else:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if not boot_read and proc.stdout is not None:
+            try:
+                boot_output = proc.stdout.read() or ""
+            except (OSError, ValueError):
+                boot_output = ""
+    if proc.stdout is not None:
+        try:
+            proc.stdout.close()
+        except OSError:
+            pass
+    if online:
+        return True, True, ""
+    if hard_failure:
+        return False, True, hard_failure
+    detail = boot_output.strip()
+    message = (f"Timed out after {wait_seconds:g}s waiting for Monitor {monitor} to come online. "
+               f"Sign in in the viewer window, then run the same command again to resume.")
+    if last_status_error and not detail:
+        message += f" Last status error: {last_status_error}"
+    if detail:
+        message += f"\n{detail}"
+    return False, True, message
+
+
+def viewer_is_visible(data: dict | None) -> bool:
+    return "VISIBLE" in str((data or {}).get("viewer", "")).upper()
+
+
+def open_viewer(args, monitor: int, emit) -> bool:
+    try:
+        proc = run_cli(args, "-m", str(monitor), "view", timeout=25)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        emit(f"Could not open the viewer automatically: {exc}. Press F9 or run: ghostdesk -m {monitor} view")
+        return False
+    if proc.returncode != 0:
+        detail = combined_output(proc)
+        emit(f"Could not open the viewer automatically. Press F9 or run: ghostdesk -m {monitor} view"
+             + (f"\n  {detail}" if detail else ""))
+        return False
+    return True
+
+
+def hide_viewer(args, monitor: int, emit) -> bool:
+    data, _error = get_monitor_status_data(args, monitor)
+    if data is not None and not viewer_is_visible(data):
+        return False
+    try:
+        proc = run_cli(args, "-m", str(monitor), "hide", timeout=25)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        emit(f"Note: could not hide the viewer automatically: {exc}. Press F9 or run: ghostdesk -m {monitor} hide")
+        return False
+    if proc.returncode == 0:
+        emit(f"Viewer hidden. Monitor {monitor} keeps running in the background.")
+        return True
+    detail = combined_output(proc)
+    emit(f"Note: could not hide the viewer automatically. Press F9 or run: ghostdesk -m {monitor} hide"
+         + (f"\n  {detail}" if detail else ""))
+    return False
+
+
+def permission_help_text(args, monitor: int) -> str:
+    perm_helper = installed_helper(args.global_dir, "ghostdesk-permissions")
+    gclick = installed_helper(args.global_dir, "gclick")
+    return "\n".join([
+        f"Enable these in Monitor {monitor}'s own Privacy & Security lists (not on your host):",
+        "  Accessibility      -> ghostdesk-permissions, gclick, and your macro's app or terminal",
+        "  Input Monitoring   -> ghostdesk-permissions, and anything that listens for input",
+        "  Screen Recording   -> ghostdesk-permissions, and anything that captures the screen",
+        "Click + in a list, press Cmd+Shift+G, then paste the helper path:",
+        f"  {perm_helper}",
+        f"  {gclick}",
+        "If a grant does not stick, add /bin/zsh in the monitor's lists too (the helper runs under the monitor runner shell).",
+    ])
+
+
+def open_permission_panes(args, monitor: int, viewer_open: bool, emit) -> bool:
+    data, _error = get_monitor_status_data(args, monitor)
+    if data is not None:
+        viewer_open = viewer_is_visible(data)
+    if not viewer_open:
+        viewer_open = open_viewer(args, monitor, emit)
+        if viewer_open:
+            time.sleep(0.6)
+    try:
+        run_cli(args, "-m", str(monitor), "permissions", timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        emit(f"Could not open the permission panes automatically: {exc}")
+    return viewer_open
+
+
+def make_workspace_executable(global_dir: str, monitor: int, relative_path: str) -> bool:
+    """Set the executable bit from the host, which owns the pushed copy.
+
+    macOS refuses chmod from another user even with a write ACL, so setting the
+    bit here lets the monitor user run the pushed macro directly.
+    """
+    path = Path(global_dir) / "monitors" / f"m{monitor}" / "workspace" / relative_path
+    try:
+        path.chmod(path.stat().st_mode | 0o111)
+        return bool(path.stat().st_mode & 0o111)
+    except OSError:
+        return False
+
+
+def macro_workspace_command(args, monitor: int, macro: str, macro_args: list[str],
+                            emit) -> tuple[dict | None, str, int]:
+    """Copy a local file or folder into the monitor, or accept a command as-is."""
+    src = Path(os.path.expanduser(macro))
+    suffix = "".join(" " + shlex.quote(a) for a in macro_args)
+    if not src.exists():
+        emit(f"'{macro}' is not a path on this Mac, so it runs as a command inside Monitor {monitor}.")
+        return {"source": macro, "workspace_path": None, "inner_command": macro + suffix}, "", 0
+    name = src.name
+    if not name:
+        return None, f"Cannot work out a file name for '{macro}'.", 2
+    dest_sub = f"macro/{name}"
+    try:
+        proc = run_cli(args, "-m", str(monitor), "push", str(src), dest_sub, timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not copy '{macro}' into Monitor {monitor}: {exc}", 2
+    if proc.returncode != 0:
+        return None, f"Could not copy '{macro}' into Monitor {monitor}: {combined_output(proc)}", 2
+    if src.is_dir():
+        entry = None
+        same_name = src / name
+        if same_name.is_file():
+            entry = name
+        else:
+            try:
+                candidates = sorted(child.name for child in src.iterdir()
+                                    if child.is_file() and os.access(child, os.X_OK))
+            except OSError:
+                candidates = []
+            if len(candidates) == 1:
+                entry = candidates[0]
+        if entry is None:
+            try:
+                files = sorted(p.name for p in src.iterdir() if p.is_file())[:12]
+            except OSError:
+                files = []
+            listing = ", ".join(files) if files else "(no files)"
+            return None, (
+                f"Copied the folder into Monitor {monitor}'s workspace at {dest_sub}/, but could not pick one "
+                f"entry point. Run the entry directly, for example: ghostdesk -m {monitor} exec "
+                f"{shlex.quote('./' + dest_sub + '/<entry>')}. Top-level files: {listing}."
+            ), 2
+        rel = f"{dest_sub}/{entry}"
+    else:
+        rel = dest_sub
+    quoted = shlex.quote("./" + rel)
+    if make_workspace_executable(args.global_dir, monitor, rel):
+        inner = f"{quoted}{suffix}"
+    else:
+        emit(f"Could not mark {rel} executable from the host; trying inside Monitor {monitor}.")
+        inner = f"chmod +x {quoted} && {quoted}{suffix}"
+    return {"source": str(src), "workspace_path": rel, "inner_command": inner}, "", 0
+
+
+def run_macro_in_monitor(args, monitor: int, macro: str, macro_args: list[str],
+                         background: bool = False, emit=None) -> tuple[dict | None, str, int]:
+    if emit is None:
+        emit = lambda *_a, **_k: None  # noqa: E731
+    prepared, error, code = macro_workspace_command(args, monitor, macro, macro_args, emit)
+    if prepared is None:
+        return None, error, code
+    inner = prepared["inner_command"]
+    base = {"source": prepared["source"], "workspace_path": prepared["workspace_path"], "command": inner}
+    if background:
+        job = RUN_JOB_NAME
+        try:
+            run_cli(args, "-m", str(monitor), "stop", "--job", job, timeout=20)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc = run_cli(args, "-m", str(monitor), "start", "--job", job, inner, timeout=40)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Could not start the macro as a background job in Monitor {monitor}: {exc}", 1
+        output = combined_output(proc)
+        result = {"mode": "background", "ok": proc.returncode == 0, "job": job, **base, "output": output}
+        if not result["ok"] and not output:
+            result["output"] = "The background job did not start."
+        return result, "", 0 if result["ok"] else 1
+    try:
+        proc = _run([args.ghostdesk, "-m", str(monitor), "exec", inner], timeout=615, env=gd_env(args))
+    except subprocess.TimeoutExpired:
+        return None, (f"The macro did not finish in 10 minutes in Monitor {monitor}. For long-running macros use: "
+                      f"ghostdesk -m {monitor} automation run --background {shlex.quote(macro)}"), 1
+    except OSError as exc:
+        return None, f"Could not run the macro in Monitor {monitor}: {exc}", 1
+    output = combined_output(proc)
+    result = {"mode": "foreground", "ok": proc.returncode == 0, "exit_code": proc.returncode, **base,
+              "output": output}
+    return result, "", 0 if result["ok"] else 1
+
+
+def _start_result(monitor: int, created: bool, width: int, height: int, verified: bool,
+                  setup_result: dict, pending_permissions: list[str], permission_skipped: bool,
+                  click_result: dict | None, viewer_hidden: bool, macro_result: dict | None) -> dict:
+    display_ok = bool(setup_result and setup_result.get("ok"))
+    ok = bool(verified and (macro_result is None or bool(macro_result.get("ok"))))
+    if verified:
+        next_steps = [
+            f"ghostdesk -m {monitor} automation run /path/to/your-macro",
+            f"ghostdesk -m {monitor} exec \"<command>\"",
+        ]
+    else:
+        next_steps = [
+            f"ghostdesk -m {monitor} view",
+            f"ghostdesk -m {monitor} permissions",
+            f"ghostdesk automation start --resolution {width}x{height}",
+        ]
+    return {
+        "schema_version": 1,
+        "tool": "ghostdesk-automation",
+        "command": "start",
+        "ok": ok,
+        "verified": bool(verified),
+        "monitor": monitor,
+        "created": bool(created),
+        "resolution": f"{width}x{height}",
+        "refresh_hz": AUTOMATION_REFRESH,
+        "hidpi": False,
+        "hdr": "off (virtual displays do not expose HDR)",
+        "display": setup_result,
+        "permissions": {
+            "ok": bool(display_ok and not pending_permissions),
+            "pending": list(pending_permissions),
+            "skipped": bool(permission_skipped),
+        },
+        "click_test": click_result,
+        "viewer_hidden": bool(viewer_hidden),
+        "macro": macro_result,
+        "next": next_steps,
+    }
+
+
+def cmd_run(args) -> int:
+    monitor, error = resolve_target_monitor(args)
+    if monitor is None:
+        return fail(args, error, 2)
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if not online:
+        return fail(args, f"Monitor {monitor} is offline. Run 'ghostdesk -m {monitor} boot' first, "
+                          f"or run 'ghostdesk automation start'.", 2)
+    macro_args = list(getattr(args, "macro_args", None) or [])
+    if macro_args and macro_args[0] == "--":
+        macro_args = macro_args[1:]
+
+    def emit(text: str = "", end: str = "\n") -> None:
+        if not args.json:
+            print(text, file=sys.stderr, end=end, flush=True)
+
+    result, error, code = run_macro_in_monitor(args, monitor, args.macro, macro_args,
+                                               bool(getattr(args, "background", False)), emit)
+    if result is None:
+        return fail(args, error, code or 1)
+    exit_code = 0
+    if not result["ok"]:
+        raw_code = int(result.get("exit_code") or 1)
+        exit_code = raw_code if 1 <= raw_code <= 255 else 1
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return exit_code
+    if result["mode"] == "background":
+        if result.get("output"):
+            print(result["output"])
+        if result["ok"]:
+            print(f"Follow its output: ghostdesk -m {monitor} logs --job {result['job']} --recent")
+            print(f"Keep streaming:    ghostdesk -m {monitor} logs --job {result['job']}")
+    else:
+        if result.get("output"):
+            print(result["output"])
+        if result["ok"]:
+            emit(f"Macro finished with exit code 0 in Monitor {monitor}.")
+        else:
+            emit(f"Macro exited with code {result['exit_code']} in Monitor {monitor}.")
+    return exit_code
+
+
+def confirm_permissions(args, monitor: int, report: dict, interactive: bool,
+                        viewer_open: bool, emit) -> tuple[list[str], bool, bool, dict]:
+    """Guide permission grants in the monitor. Returns (pending, skipped, viewer_open, report)."""
+    pending = pending_permission_names(report)
+    if not pending:
+        return [], False, viewer_open, report
+    skipped = False
+    if interactive:
+        attempts = 0
+        while pending and attempts < MAX_PROMPT_LOOPS:
+            attempts += 1
+            emit(f"Permissions missing in Monitor {monitor}: " + ", ".join(pending))
+            emit(permission_help_text(args, monitor))
+            viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
+            if viewer_open:
+                emit("The monitor's System Settings panes are now open in the viewer window.")
+            emit("Press Enter to re-check, or type s then Enter to skip for now: ", end="")
+            try:
+                answer = input().strip().lower()
+            except EOFError:
+                skipped = True
+                break
+            emit("")
+            if answer in ("s", "skip"):
+                skipped = True
+                break
+            fresh, _code, check_error = run_inside_check(args, monitor)
+            if fresh is None:
+                emit(f"Could not re-check permissions: {check_error}")
+                break
+            report = fresh
+            pending = pending_permission_names(fresh)
+        if pending:
+            skipped = True
+    else:
+        emit(f"Permissions missing in Monitor {monitor}: " + ", ".join(pending))
+        emit(permission_help_text(args, monitor))
+        emit(f"Open the panes in the monitor: ghostdesk -m {monitor} permissions   "
+             f"(show the viewer first with: ghostdesk -m {monitor} view)")
+    return pending, skipped, viewer_open, report
+
+
+def confirm_click_test(args, monitor: int, interactive: bool, viewer_open: bool,
+                       emit) -> tuple[dict | None, bool]:
+    attempts = 0
+    click_result = None
+    while True:
+        attempts += 1
+        emit("Running the click self-test inside the monitor...")
+        click_result, click_error = probe_click_targets(args, monitor, None, 10.0)
+        if click_result is None:
+            emit(f"Click self-test error: {click_error}")
+            break
+        if click_result["ok"]:
+            emit("Click test PASS: synthetic clicks land within 2 px at (0, 0) and the display center.")
+            break
+        message = (click_result.get("clickprobe") or {}).get("message") or "Click self-test failed."
+        emit(f"Click self-test FAILED: {message}")
+        if not interactive or attempts >= 6:
+            break
+        emit(permission_help_text(args, monitor))
+        viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
+        emit("Enable gclick under Accessibility in the monitor if it is missing. "
+             "Press Enter to retry, or type s then Enter to skip: ", end="")
+        try:
+            answer = input().strip().lower()
+        except EOFError:
+            break
+        emit("")
+        if answer in ("s", "skip"):
+            break
+    return click_result, viewer_open
+
+
+def run_start_macro(args, monitor: int, emit) -> tuple[dict, int]:
+    emit(f"Copying and running your macro in Monitor {monitor}: {args.macro}")
+    macro_result, macro_error, macro_code = run_macro_in_monitor(
+        args, monitor, args.macro, [], bool(getattr(args, "background", False)), emit)
+    if macro_result is None:
+        emit(f"Macro error: {macro_error}")
+        return {"ok": False, "error": macro_error}, macro_code or 1
+    if not macro_result["ok"]:
+        if macro_result["mode"] == "foreground":
+            if macro_result.get("output"):
+                emit(macro_result["output"])
+            emit(f"Macro exited with code {macro_result['exit_code']} in Monitor {monitor}.")
+            raw_code = int(macro_result.get("exit_code") or 1)
+            return macro_result, raw_code if 1 <= raw_code <= 255 else 1
+        emit(macro_result.get("output") or "The background macro job did not start.")
+        return macro_result, 1
+    if macro_result["mode"] == "foreground":
+        if macro_result.get("output"):
+            emit(macro_result["output"])
+        emit("Macro finished with exit code 0.")
+    else:
+        emit(macro_result.get("output") or f"Job '{macro_result['job']}' started.")
+        emit(f"Follow its output: ghostdesk -m {monitor} logs --job {macro_result['job']} --recent")
+        emit(f"Keep streaming:    ghostdesk -m {monitor} logs --job {macro_result['job']}")
+    return macro_result, 0
+
+
+def emit_start_summary(args, monitor: int, width: int, height: int, verified: bool,
+                       display_ok: bool, pending_permissions: list[str], emit) -> None:
+    emit("")
+    if verified:
+        emit(f"Ready. Monitor {monitor} is set to {width}x{height} at {AUTOMATION_REFRESH} Hz, 1x, "
+             f"with the main display at (0, 0).")
+        emit("Permissions are granted and the click self-test passed.")
+        if not getattr(args, "macro", None):
+            emit(f"Run a macro from this Mac (copied in and run unchanged): ghostdesk -m {monitor} automation run /path/to/your-macro")
+            emit(f"Run any command inside the monitor:                     ghostdesk -m {monitor} exec \"<command>\"")
+        return
+    if not display_ok:
+        emit("Not verified yet: the display setup did not pass. Fix the items above "
+             f"(ghostdesk -m {monitor} logs), then run the same start command again.")
+    elif not pending_permissions:
+        emit("Not verified yet: the click self-test did not pass. Inspect the viewer "
+             f"(ghostdesk -m {monitor} view), check the display (ghostdesk -m {monitor} automation check), "
+             "then run the same start command again.")
+    if getattr(args, "macro", None):
+        emit("Your macro was not started because verification did not pass.")
+
+
+def cmd_start(args) -> int:
+    try:
+        width, height = normalize_resolution(args.resolution)
+    except ValueError as exc:
+        return fail(args, str(exc), 2)
+    missing = missing_helpers(args.global_dir)
+    if missing:
+        return fail(args, "Missing installed helpers: " + ", ".join(missing) + ". Run ./install.sh on the Mac first "
+                          "(Xcode Command Line Tools are needed for the native helpers).", 2)
+    if getattr(args, "background", False) and not getattr(args, "macro", None):
+        return fail(args, "--background works only with --macro. Add --macro PATH, or use "
+                          "'ghostdesk automation run --background PATH'.", 2)
+
+    def emit(text: str = "", end: str = "\n") -> None:
+        _emit(args, text, end)
+
+    interactive = can_prompt(args)
+    created = viewer_open = viewer_hidden = False
+    permission_skipped = False
+    setup_result: dict | None = None
+    click_result: dict | None = None
+    macro_result: dict | None = None
+    macro_exit = 0
+    pending_permissions: list[str] = []
+    display_ok = False
+
+    emit("== GhostDesk automation start ==")
+    host_displays, _source, _host_error = collect_displays(Path(args.global_dir) / "bin")
+    if host_displays:
+        shown = next((d for d in host_displays if d.get("main")), host_displays[0])
+        emit(f"Host session, read-only: {len(host_displays)} display(s), main "
+             f"{shown['logical_width']}x{shown['logical_height']} {shown['scale']} at "
+             f"({shown['origin_x']}, {shown['origin_y']}). The macro runs in its own monitor session; "
+             f"your host stays unchanged.")
+    emit("")
+
+    monitor, created, error = ensure_monitor_for_start(args, width, height, emit)
+    if monitor is None:
+        return fail(args, error, 2)
+
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if online:
+        emit(f"Monitor {monitor} is online.")
+        data, _status_error = get_monitor_status_data(args, monitor)
+        viewer_open = viewer_is_visible(data)
+    else:
+        kind, password, error = ensure_login_password(args, monitor, emit)
+        if error:
+            return fail(args, error, 2)
+        instructions = sign_in_text(args.global_dir, monitor, kind, password)
+
+        def on_boot() -> None:
+            emit(f"Starting Monitor {monitor} and opening its viewer (macOS may ask for your admin password)...")
+            emit("")
+            emit(instructions)
+            emit("")
+            emit(f"Waiting up to {args.wait:g}s for sign-in and the monitor session...")
+
+        ok, booted, error = ensure_monitor_online(args, monitor, args.wait, on_boot)
+        if not ok:
+            return fail(args, error, 2)
+        viewer_open = booted
+        emit(f"Monitor {monitor} is online.")
+    emit("")
+
+    emit(f"Configuring the display: {width}x{height}, 1x, {AUTOMATION_REFRESH} Hz, HDR off...")
+    setup_result, error = perform_display_setup(args, monitor, width, height)
+    if setup_result is None:
+        return fail(args, error, 2)
+    display_ok = bool(setup_result["ok"])
+    report = setup_result["check"]
+    pending_permissions = pending_permission_names(report) if display_ok else []
+    if display_ok:
+        emit(f"Display PASS: {width}x{height}, 1x, {AUTOMATION_REFRESH} Hz, main display at (0, 0).")
+    else:
+        emit(f"Display setup FAILED for Monitor {monitor}.")
+        failed = [c for c in report.get("checks", []) if c.get("group") == "display" and not c["ok"]]
+        for check in failed:
+            emit(f"  [FAIL] {check['name']}: {check['detail']}")
+        if not failed:
+            emit(f"  Live display state: {setup_result.get('display_state') or 'unknown'}")
+        emit(f"Check the monitor logs: ghostdesk -m {monitor} logs")
+    emit("")
+
+    if display_ok:
+        pending_permissions, permission_skipped, viewer_open, report = confirm_permissions(
+            args, monitor, report, interactive, viewer_open, emit)
+        setup_result["check"] = report
+        setup_result["permissions_pending"] = pending_permissions
+    if display_ok and not pending_permissions:
+        emit(f"Permissions PASS in Monitor {monitor}.")
+        emit("")
+        click_result, viewer_open = confirm_click_test(args, monitor, interactive, viewer_open, emit)
+    elif display_ok:
+        emit("")
+        emit("Not verified yet. Grant the missing permissions in the monitor's own System Settings, then run "
+             f"the same command again to resume: ghostdesk automation start --resolution {width}x{height}")
+    emit("")
+
+    clicks_ok = bool(click_result and click_result["ok"])
+    verified = bool(display_ok and not pending_permissions and clicks_ok)
+    if verified and viewer_open:
+        viewer_hidden = hide_viewer(args, monitor, emit)
+
+    if verified and getattr(args, "macro", None):
+        macro_result, macro_exit = run_start_macro(args, monitor, emit)
+
+    result = _start_result(monitor, created, width, height, verified, setup_result,
+                           pending_permissions, permission_skipped, click_result, viewer_hidden, macro_result)
+    if args.json:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["ok"] else (macro_exit or 1)
+
+    emit_start_summary(args, monitor, width, height, verified, display_ok, pending_permissions, emit)
+    if result["ok"]:
+        return 0
+    return macro_exit or 1
 
 
 def fail(args, message: str, code: int = 2) -> int:
@@ -769,8 +1577,8 @@ def fail(args, message: str, code: int = 2) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="ghostdesk automation",
-        description="Audit the macOS display and permissions, configure a 1920x1080 (or 1366x768) "
-                    "1x 60 Hz automation display on a GhostDesk monitor, and test synthetic clicks.",
+        description="Guided setup for running an existing macro on a clean 1x, 60 Hz display in a "
+                    "GhostDesk monitor, plus display/permission audit and synthetic click self-test.",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -781,21 +1589,49 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--monitor", type=int, default=None, help=argparse.SUPPRESS)
         p.add_argument("--json", action="store_true", help="Print machine-readable JSON")
 
+    start = sub.add_parser("start", aliases=["go", "quickstart"],
+                           help="One guided command: create or reuse a monitor, sign in, set the display, "
+                                "grant permissions, test clicks, hide the viewer, and optionally run a macro")
+    common(start)
+    start.add_argument("--resolution", "-r", default="1920x1080",
+                       help="1920x1080 (1080p, default) or 1366x768 (768p), for lower rendering load")
+    start.add_argument("--name", default=DEFAULT_MONITOR_NAME,
+                       help=f"Name for a newly created monitor (default: {DEFAULT_MONITOR_NAME})")
+    start.add_argument("--profile", choices=("light", "standard", "heavy"), default="standard",
+                       help="RAM profile for a newly created monitor (default: standard)")
+    start.add_argument("--wait", type=float, default=300.0,
+                       help="Seconds to wait for first sign-in in the viewer (default: 300)")
+    start.add_argument("--macro", metavar="PATH",
+                       help="Local macro file or folder to copy into the monitor and run after verification")
+    start.add_argument("--background", "-b", action="store_true",
+                       help="With --macro, start it as background job 'macro' and return")
+    start.add_argument("--no-input", action="store_true",
+                       help="Never wait for Enter; report what is still missing and exit")
+
+    run = sub.add_parser("run", help="Copy a macro (or run a command) inside the monitor's own session")
+    common(run)
+    run.add_argument("--background", "-b", action="store_true",
+                     help="Run as background job 'macro' and return")
+    run.add_argument("macro", metavar="PATH|COMMAND",
+                     help="Local file or folder to copy in and run, or a command already inside the monitor")
+    run.add_argument("macro_args", nargs=argparse.REMAINDER,
+                     help="Arguments passed to the macro (put them after the path)")
+
     check = sub.add_parser("check", help="Read-only display topology and permission audit")
     common(check)
     check.add_argument("--inside", action="store_true", help=argparse.SUPPRESS)
     check.add_argument("--host", action="store_true", help=argparse.SUPPRESS)
 
-    setup = sub.add_parser("setup", help="Set a monitor display to 1x, 60 Hz, 1920x1080 or 1366x768")
+    setup = sub.add_parser("setup", help="Set the default (or -m) monitor to 1x, 60 Hz, 1920x1080 or 1366x768")
     common(setup)
     setup.add_argument("--resolution", "-r", default="1920x1080",
                        help="1920x1080 (1080p, default) or 1366x768 (768p), for lower rendering load")
 
-    test = sub.add_parser("test", help="Run the app-agnostic synthetic click self-test inside a monitor")
+    test = sub.add_parser("test", help="Run the app-agnostic synthetic click self-test inside the default (or -m) monitor")
     common(test)
     test.add_argument("--target", action="append", metavar="X,Y",
                       help="Target coordinate in top-left pixels (repeatable; default: 0,0 and display center)")
-    test.add_argument("--timeout", type=float, default=10.0, help="Seconds to wait for clicks (default: 10)")
+    test.add_argument("--timeout", type=float, default=10.0, help="Seconds to wait for clicks (default 10)")
     return parser
 
 
@@ -805,14 +1641,24 @@ def main(argv: list[str] | None = None) -> int:
     if not args.command:
         parser.print_help()
         return 2
-    if args.command == "check":
-        return cmd_check(args)
-    if args.command == "setup":
-        return cmd_setup(args)
-    if args.command == "test":
-        if args.timeout < 1.0 or args.timeout > 60.0:
-            return fail(args, "--timeout must be 1 to 60 seconds.", 2)
-        return cmd_test(args)
+    try:
+        if args.command == "check":
+            return cmd_check(args)
+        if args.command == "setup":
+            return cmd_setup(args)
+        if args.command == "test":
+            if args.timeout < 1.0 or args.timeout > 60.0:
+                return fail(args, "--timeout must be 1 to 60 seconds.", 2)
+            return cmd_test(args)
+        if args.command in ("start", "go", "quickstart"):
+            if args.wait < 5.0 or args.wait > 3600.0:
+                return fail(args, "--wait must be 5 to 3600 seconds.", 2)
+            return cmd_start(args)
+        if args.command == "run":
+            return cmd_run(args)
+    except KeyboardInterrupt:
+        print("", file=sys.stderr)
+        return 130
     parser.print_help()
     return 2
 

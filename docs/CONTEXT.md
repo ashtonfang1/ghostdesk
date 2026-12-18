@@ -1,4 +1,4 @@
-# GhostDesk Architecture & Context (v4.1.0)
+# GhostDesk Architecture & Context (v4.2.0)
 
 GhostDesk turns one Mac into a manager for an unbounded set of isolated virtual monitors, bounded only by live RAM. This document explains the model, the isolation mechanics, the RAM telemetry and gate, and the web app.
 
@@ -36,7 +36,7 @@ IDs auto-increment with no fixed cap in code (`next_monitor_id` finds the highes
 
 ### Automation environment
 
-`ghostdesk automation check` uses `vdisplay --info` (now including refresh rate and 1x/HiDPI), the compiled `permissions` helper (Accessibility, Post Events, Input Monitoring, Screen Recording) and a comparison with `display.env`. `ghostdesk -m <ID> automation setup` runs `speed --resolution WxH --refresh 60`, requires the live state to report `ACTIVE <W>x<H>@60Hz 1x`, and verifies inside the monitor that the main display is at `(0, 0)` with no HiDPI. `ghostdesk -m <ID> automation test` runs `src/clickprobe.m` inside the monitor: a full-screen target window receives clicks posted by `gclick` at `(0, 0)` and the display center, then reports per-click pixel error. Neither command changes the macro or the host display arrangement. See `docs/MAC_AUTOMATION.md`.
+`ghostdesk automation check` uses `vdisplay --info` (now including refresh rate and 1x/HiDPI), the compiled `permissions` helper (Accessibility, Post Events, Input Monitoring, Screen Recording) and a comparison with `display.env`. `ghostdesk -m <ID> automation setup` runs `speed --resolution WxH --refresh 60`, requires the live state to report `ACTIVE <W>x<H>@60Hz 1x`, and verifies inside the monitor that the main display is at `(0, 0)` with no HiDPI. `ghostdesk -m <ID> automation test` runs `src/clickprobe.m` inside the monitor: a full-screen target window receives clicks posted by `gclick` at `(0, 0)` and the display center, then reports per-click pixel error. `ghostdesk automation start` orchestrates the whole flow in `scripts/automation_env.py`: it picks the default monitor or runs `monitor create ... --random-password`, resets a missing login password with `monitor password <ID> --reset --random`, starts `ghostdesk -m <ID> boot` and polls `status --json` until the session is online while showing the sign-in details, then runs the same display setup, opens the monitor's permission panes and re-checks after Enter (or reports what is missing with `--no-input`), runs the click test, calls `hide` on success, and with `--macro` runs `automation run`. `ghostdesk -m <ID> automation run` pushes a local file or folder to `workspace/macro/` and runs it with `exec` (or `start --job macro` with `--background`); the CLI wrapper passes the hidden helper options before user arguments so macro arguments after the path reach the macro. None of these commands changes the macro or the host display arrangement. See `docs/MAC_AUTOMATION.md`.
 
 ### Speed defaults
 

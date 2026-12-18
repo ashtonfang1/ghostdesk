@@ -15,7 +15,7 @@ NON_INTERACTIVE=0
 NO_CREATE=0
 HOME_MODE_BEFORE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 700)"
 GD_VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
-GD_VERSION="${GD_VERSION:-4.1.0}"
+GD_VERSION="${GD_VERSION:-4.2.0}"
 
 # Safe key=value reader. Never sources or evaluates the file.
 env_get() {
@@ -369,9 +369,9 @@ build_sessions_app() {
   <key>CFBundleIdentifier</key>
   <string>com.ghostdesk.sessions</string>
   <key>CFBundleVersion</key>
-  <string>4.1.0</string>
+  <string>4.2.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>4.1.0</string>
+  <string>4.2.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -500,6 +500,12 @@ if [ ${#existing_ids[@]} -gt 0 ]; then
   done
 fi
 echo "Installation complete!"
+echo ""
+echo "Existing CLI macro? One guided command creates/reuses a monitor, sets a 1x 60 Hz display at (0, 0),";
+echo "guides permissions, proves clicks land, hides the viewer, and runs your macro unchanged:"
+echo "  ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro"
+echo "  (use --resolution 1366x768 for lower rendering load; see docs/MAC_AUTOMATION.md)"
+echo ""
 echo "Next steps:"
 echo "  0. ghostdesk -m <ID> speed    Apply the fastest monitor settings now (1280x720 @ 30 Hz or smaller,\n                                  no HiDPI, reduced visual effects, static wallpaper)"
 echo "  1. source ~/.zshrc"

@@ -1,4 +1,4 @@
-# GhostDesk CLI Instructions (v4.1.0)
+# GhostDesk CLI Instructions (v4.2.0)
 
 Complete command reference for `ghostdesk`, the unbounded RAM-gated multi-monitor manager for macOS. `ghostdesk help` prints the short version.
 
@@ -16,17 +16,19 @@ ghostdesk [-m <ID|name>] <command> [options]
 
 ## Automation environment (`automation`)
 
-Audit the display and privacy permissions, configure a virtual monitor for an existing macro, and test synthetic clicks without changing the macro. Full guide: [MAC_AUTOMATION.md](MAC_AUTOMATION.md).
+Set up a virtual monitor for an existing macro with one guided command, audit the display and privacy permissions, test synthetic clicks, and run the macro unchanged. Full guide: [MAC_AUTOMATION.md](MAC_AUTOMATION.md).
 
 | Command | Description |
 | :--- | :--- |
+| `ghostdesk automation start [--resolution 1920x1080\|1366x768] [--macro PATH] [--background] [--wait SECONDS] [--no-input] [--json]` | Guided, resumable setup. Uses the default monitor (or `-m <ID>`) or creates Monitor 1 named `Macro box` with a random saved login password. Sets a random password if the monitor has none, boots the monitor and waits for sign-in in the viewer, runs `setup`, opens the monitor's permission panes and re-checks until granted (press Enter to re-check, `s` to skip), runs `test`, hides the viewer on success, and with `--macro` copies the macro into the monitor workspace and runs it. Exit `0` verified, `1` not verified or macro failed, `2` usage/prerequisite error. |
+| `ghostdesk [ -m <ID> ] automation run [--background] <path\|command> [args...]` | Copies a local file to `macro/<name>` or a folder to `macro/<name>/` in the monitor workspace and runs it unchanged through `exec`. A folder uses the file named like the folder or its only executable top-level file. Non-path text runs as a command inside the monitor. Arguments after the path go to the macro. `--background` starts job `macro` (replacing a previous one). Foreground exit code is passed through. Uses the default monitor when `-m` is omitted. |
 | `ghostdesk automation check [--json]` | Read-only audit of the current login session: display logical/pixel size, origin, main flag, refresh rate, 1x/HiDPI, and Accessibility, Post Events, Input Monitoring, Screen Recording for the helper process. |
 | `ghostdesk -m <ID> automation check [--json]` | Runs the same audit inside that monitor's Aqua session (`--inside` internally) and compares the main display with `display.env`. Requires the monitor to be online. |
 | `ghostdesk -m 0 automation check` | Read-only host audit using the same format as `check` without a monitor. |
-| `ghostdesk -m <ID> automation setup [--resolution 1920x1080\|1366x768] [--json]` | Requires an online monitor. Runs `speed --resolution ... --refresh 60` (non-HiDPI), waits for `ACTIVE <W>x<H>@60Hz 1x`, then verifies main at `(0, 0)`. Permissions are reported but do not fail display setup. |
-| `ghostdesk -m <ID> automation test [--target X,Y ...] [--timeout SECONDS] [--json]` | Runs `ghostdesk-clickprobe` inside the monitor. Default targets are `(0, 0)` and the display center. Opens a full-screen target window, clicks with real `gclick`, and passes when every click lands within 2 px. |
+| `ghostdesk [ -m <ID> ] automation setup [--resolution 1920x1080\|1366x768] [--json]` | Requires an online monitor; uses the default monitor when `-m` is omitted. Runs `speed --resolution ... --refresh 60` (non-HiDPI), waits for `ACTIVE <W>x<H>@60Hz 1x`, then verifies main at `(0, 0)`. Permissions are reported but do not fail display setup. |
+| `ghostdesk [ -m <ID> ] automation test [--target X,Y ...] [--timeout SECONDS] [--json]` | Runs `ghostdesk-clickprobe` inside the default (or `-m`) monitor. Default targets are `(0, 0)` and the display center. Opens a full-screen target window, clicks with real `gclick`, and passes when every click lands within 2 px. |
 
-Exit codes: `0` pass, `1` check/test failed, `2` usage or prerequisite error (monitor offline, helper missing). `--json` returns the full report. `ghostdesk-permissions --request` shows the macOS prompts for the helper; `ghostdesk -m <ID> permissions` opens the monitor's panes.
+Exit codes: `0` pass, `1` check/test/start not verified or macro failed, `2` usage or prerequisite error (monitor offline, helper missing). `--json` returns the full report; for `start`, progress goes to stderr and the report goes to stdout. `ghostdesk-permissions --request` shows the macOS prompts for the helper; `ghostdesk -m <ID> permissions` opens the monitor's panes.
 
 ## Monitor 0 (host)
 

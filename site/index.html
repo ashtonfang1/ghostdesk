@@ -126,27 +126,28 @@ ghostdesk -m "Macro box" peek --open /tmp/macro-box.png</pre>
         </div>
         <div class="grid cols-2">
           <div class="card">
-            <h3>Audit before you change anything</h3>
+            <h3>One guided command</h3>
+            <p><code>ghostdesk automation start</code> finds or creates a monitor, waits for sign-in, sets 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768 with the main display at <code>(0, 0)</code>, walks through permissions, runs an app-agnostic click test, hides the viewer, and runs your macro unchanged. Re-run it any time to resume.</p>
+            <h3 style="margin-top: var(--s5)">Audit any time</h3>
             <p><code>ghostdesk automation check</code> reports every display's logical size, pixel size, scale, origin, main flag and refresh rate, then checks Accessibility, Post Events, Input Monitoring and Screen Recording for the helper process.</p>
-            <h3 style="margin-top: var(--s5)">Configure and test</h3>
-            <p><code>automation setup</code> sets 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768, and requires the main display at <code>(0, 0)</code>. <code>automation test</code> opens a full-screen target in the monitor and checks that real synthetic clicks land within 2 px.</p>
           </div>
           <div class="code">
             <button class="btn copy" type="button" data-copy="automation-sample">Copy</button>
-            <pre id="automation-sample"># Inspect the current login session (read-only)
+            <pre id="automation-sample"># One guided setup: monitor, sign-in, 1x 60 Hz display at (0, 0),
+# permissions, click test, hidden viewer, then your macro unchanged
+ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro
+
+# Lower rendering load
+ghostdesk automation start --resolution 1366x768 --macro /path/to/your-macro
+
+# Inspect the current login session (read-only)
 ghostdesk automation check
 
-# Configure a monitor: 1x, 60 Hz, 1920x1080, main at (0, 0)
+# Manual steps if you prefer them
 ghostdesk -m 1 automation setup --resolution 1920x1080
-# Lower rendering load option
-ghostdesk -m 1 automation setup --resolution 1366x768
-
-# Audit inside the monitor and test synthetic clicks
 ghostdesk -m 1 automation check
 ghostdesk -m 1 automation test --target 0,0 --target 960,540
-
-# Run the macro unchanged inside its own session
-ghostdesk -m 1 exec "/path/to/your-macro"</pre>
+ghostdesk -m 1 automation run /path/to/your-macro</pre>
           </div>
         </div>
         <p class="lead" style="margin-top: var(--s5)">Read the full guide: <a href="https://github.com/ashtonfang1/ghostdesk/blob/main/docs/MAC_AUTOMATION.md">docs/MAC_AUTOMATION.md</a>. It covers permissions, the host-display limit, and when a UTM or Tart virtual machine is the better fit.</p>
@@ -163,7 +164,7 @@ ghostdesk -m 1 exec "/path/to/your-macro"</pre>
           <div class="card"><h3>Your desktop is protected</h3><p>Monitor 0 is your own desktop. GhostDesk never stops, hides, resizes or removes it, and refuses any command that tries.</p></div>
           <div class="card"><h3>A strict memory gate</h3><p>Before every create or start, GhostDesk reads live memory and pressure, keeps 2 GiB free for macOS, and says no when the monitor does not fit. There is no override.</p></div>
           <div class="card"><h3>Real isolation by session</h3><p>Each monitor is a separate macOS user with its own Aqua session, Dock, windows, cursor, clipboard, browser profiles, workspace and job queue.</p></div>
-          <div class="card"><h3>Automation environment tools</h3><p>Audit displays and permissions, set a 1920x1080 or 1366x768 1x 60 Hz display at the origin, and prove clicks land with an app-agnostic probe.</p></div>
+          <div class="card"><h3>Automation environment tools</h3><p>One guided command sets a clean 1x 60 Hz display at the origin, walks through permissions, proves clicks land, and runs your existing macro unchanged in its own session.</p></div>
           <div class="card"><h3>Fast by default</h3><p>New monitors use 1280x720 at 30 Hz without HiDPI, reduced motion and a static wallpaper, because Screen Sharing is limited by CPU, not memory.</p></div>
           <div class="card"><h3>F9 viewer control</h3><p>One key hides or shows the viewer. While it is visible your cursor stays inside it. The helper also picks Adaptive Quality in GhostDesk viewers.</p></div>
           <div class="card"><h3>Made for agents</h3><p>Run commands, start background jobs, push files, set per-monitor secrets, click, take screenshots and record, all from the CLI or local dashboard.</p></div>
@@ -227,7 +228,7 @@ ghostdesk -m 1 exec "/path/to/your-macro"</pre>
         <details><summary>Is this a virtual machine?</summary><p>No. Each monitor is a separate macOS user session on your Mac with a virtual display attached. That is lighter than a VM, but it is not VM-level isolation. For untrusted code, use UTM or Tart.</p></details>
         <details><summary>Do I need a second Mac?</summary><p>No. Everything runs on the Mac you already have.</p></details>
         <details><summary>Will an agent or macro touch my desktop or cursor?</summary><p>Commands aimed at a monitor run inside that monitor's own session. Your desktop is Monitor 0 and is read-only to GhostDesk. The viewer is a Screen Sharing window on your desktop, and F9 hides it. While the viewer is hidden, the monitor keeps its own cursor and focus.</p></details>
-        <details><summary>Will my existing CLI macro work unchanged?</summary><p>If it runs inside the monitor, it sees a normal macOS desktop. Use <code>ghostdesk -m 1 automation setup</code> for a 1920x1080 or 1366x768, 1x, 60 Hz display whose main origin is <code>(0, 0)</code>, then run the macro with <code>ghostdesk -m 1 exec</code>. No macro edits are needed.</p></details>
+        <details><summary>Will my existing CLI macro work unchanged?</summary><p>If it runs inside the monitor, it sees a normal macOS desktop. After install, run <code>ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro</code>. It creates or reuses a monitor, sets a 1x, 60 Hz 1920x1080 or 1366x768 display whose main origin is <code>(0, 0)</code>, guides the permission grants, runs a click test, and runs your macro unchanged. No macro edits are needed.</p></details>
         <details><summary>How many monitors can I run?</summary><p>There is no fixed limit in GhostDesk. Live memory decides through the RAM gate, and macOS has its own ceiling on simultaneous graphical sessions.</p></details>
         <details><summary>What happens to my Mac password?</summary><p>GhostDesk never stores it. Creating a monitor uses the standard macOS administrator prompt. If you choose to give a monitor your Mac password as its login password, it is passed once over standard input and not saved.</p></details>
         <details><summary>Why is the viewer slow sometimes?</summary><p>Screen Sharing encodes pixels on the CPU, so bigger screens, HiDPI, higher refresh rates and desktop animations cost more. New monitors start at the fastest settings, and a Speed action reapplies them. For automation that needs 60 Hz at 1080p, use the hidden viewer and watch CPU in <code>ghostdesk perf</code>.</p></details>
