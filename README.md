@@ -17,11 +17,11 @@ GhostDesk turns one Mac into a multi-desktop command center. **Monitor 0 is your
 
 GhostDesk is source-distributed and MIT licensed. There is no signed app installer yet.
 
-**Option A: download a release ZIP.** Open [Releases](https://github.com/ashtonfang1/ghostdesk/releases/latest), download `ghostdesk-4.1.0-source.zip` (or the source archive), unzip it, then:
+**Option A: download the source archive.** Open [Releases](https://github.com/ashtonfang1/ghostdesk/releases/latest), download the **Source code (zip)** archive, unzip it, then run it with `bash` (GitHub source archives do not keep executable bits):
 
 ```bash
 cd ghostdesk-4.1.0
-./install.sh
+bash install.sh
 ```
 
 **Option B: clone and install.**
@@ -34,7 +34,7 @@ cd ghostdesk
 
 The installer needs an admin password for `sudo`. It installs under `/Users/Shared/ghostdesk`, builds the native helpers with Xcode Command Line Tools, creates Monitor 1 if it fits in RAM, and adds `ghostdesk` to `~/.local/bin`.
 
-Uninstall with `./uninstall.sh`. It stops every virtual monitor, removes runtime files and LaunchAgents, keeps local macOS users, and never touches Monitor 0.
+Uninstall with `./uninstall.sh` (or `bash uninstall.sh` from a downloaded archive). It stops every virtual monitor, removes runtime files and LaunchAgents, keeps local macOS users, and never touches Monitor 0.
 
 ## Why GhostDesk
 
