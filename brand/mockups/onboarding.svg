@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 940" role="img" aria-labelledby="t">
+  <title id="t">Illustrative mockup of first-run setup checks: engine, Remote Login, Screen Sharing, Accessibility</title>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif}
+    .t{fill:#E7EAF1}.m{fill:#98A1B5}.b{font-weight:700}
+  </style>
+  <rect width="1440" height="940" fill="#0B0E17"/>
+  <rect x="290" y="60" width="860" height="770" rx="16" fill="#131826" stroke="#262E45"/>
+  <text x="330" y="122" font-size="30" class="t b">Let's get your Mac ready</text>
+  <text x="330" y="152" font-size="15" class="m">Four quick checks. Nothing changes on your Mac until you press a button.</text>
+  <g>
+    <rect x="330" y="190" width="780" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+    <circle cx="368" cy="232" r="13" fill="#5FE3A1"/><path d="M361 232l5 5 9-10" fill="none" stroke="#0B0E17" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="400" y="226" font-size="16" class="t b">GhostDesk engine</text><text x="400" y="250" font-size="13" class="m">Installed. Version 4.1.0.</text>
+  </g>
+  <g>
+    <rect x="330" y="290" width="780" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+    <circle cx="368" cy="332" r="13" fill="#F5B544"/><text x="368" y="338" text-anchor="middle" font-size="16" font-weight="700" fill="#1A1200">!</text>
+    <text x="400" y="326" font-size="16" class="t b">Remote Login</text><text x="400" y="350" font-size="13" class="m">Off. GhostDesk uses it to tunnel Screen Sharing to localhost only.</text>
+    <rect x="930" y="316" width="160" height="34" rx="8" fill="#8AA2FF"/><text x="1010" y="338" text-anchor="middle" font-size="13" font-weight="600" fill="#0B0E17">Open Sharing settings</text>
+  </g>
+  <g>
+    <rect x="330" y="390" width="780" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+    <circle cx="368" cy="432" r="13" fill="#F5B544"/><text x="368" y="438" text-anchor="middle" font-size="16" font-weight="700" fill="#1A1200">!</text>
+    <text x="400" y="426" font-size="16" class="t b">Screen Sharing</text><text x="400" y="450" font-size="13" class="m">Off. Needed to see a monitor's desktop. Keep Remote Management off.</text>
+  </g>
+  <g>
+    <rect x="330" y="490" width="780" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+    <circle cx="368" cy="532" r="13" fill="#262E45"/>
+    <text x="400" y="526" font-size="16" class="t b">Accessibility for the F9 helper</text><text x="400" y="550" font-size="13" class="m">Not checked yet. Lets F9 hide the viewer and lock your cursor inside it.</text>
+  </g>
+  <rect x="330" y="620" width="780" height="80" rx="12" fill="#8AA2FF" fill-opacity=".08" stroke="#8AA2FF" stroke-opacity=".4"/>
+  <text x="352" y="652" font-size="14" class="t b">Your desktop stays yours</text>
+  <text x="352" y="676" font-size="13" class="m">Monitor 0 is your own desktop. GhostDesk never stops, hides or resizes it. GhostDesk never stores your Mac password.</text>
+  <rect x="960" y="740" width="150" height="40" rx="10" fill="#1A2033"/><text x="1035" y="765" text-anchor="middle" font-size="14" class="m">Check again</text>
+  <rect x="480" y="874" width="480" height="36" rx="18" fill="#F5B544"/>
+  <text x="720" y="898" text-anchor="middle" font-size="14" font-weight="700" fill="#1A1200">ILLUSTRATIVE MOCKUP · not a real capture</text>
+</svg>

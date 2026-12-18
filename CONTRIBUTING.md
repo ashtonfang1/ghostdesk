@@ -21,7 +21,7 @@ Remove personal paths, tokens, and screenshots before you post.
 4. Run the checks that apply to your change:
 
    ```bash
-   for f in bin/ghostdesk install.sh uninstall.sh publish_github.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
+   for f in bin/ghostdesk install.sh uninstall.sh scripts/runner.sh scripts/speed.sh; do zsh -n "$f" || exit 1; done
    python3 -m py_compile scripts/ram_guard.py ui/session_ui_server.py examples/*.py examples/hackathon_autopilot/autopilot.py
    node --check ui/app.js
    # on macOS with Xcode Command Line Tools:

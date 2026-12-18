@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 940" role="img" aria-labelledby="t">
+  <title id="t">Illustrative mockup of the new monitor wizard with screen presets, profiles and a memory check</title>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif}
+    .t{fill:#E7EAF1}.m{fill:#98A1B5}.b{font-weight:700}
+  </style>
+  <rect width="1440" height="940" fill="#0B0E17"/>
+  <rect x="290" y="60" width="860" height="770" rx="16" fill="#131826" stroke="#262E45"/>
+  <text x="330" y="116" font-size="26" class="t b">New monitor</text>
+  <text x="330" y="142" font-size="14" class="m">Step 2 of 3 · Screen and workload</text>
+  <text x="330" y="196" font-size="13" class="m">NAME</text>
+  <rect x="330" y="208" width="780" height="44" rx="10" fill="#0F1320" stroke="#262E45"/>
+  <text x="348" y="236" font-size="15" class="t">Build box</text>
+  <text x="330" y="292" font-size="13" class="m">SCREEN</text>
+  <rect x="330" y="304" width="186" height="92" rx="12" fill="#1A2033" stroke="#8AA2FF" stroke-width="2"/>
+  <text x="350" y="336" font-size="17" class="t b">720p</text><text x="350" y="358" font-size="13" class="m">1280×720</text><text x="350" y="380" font-size="12" fill="#5FE3A1">Fastest</text>
+  <rect x="528" y="304" width="186" height="92" rx="12" fill="#0F1320" stroke="#262E45"/>
+  <text x="548" y="336" font-size="17" class="t b">900p</text><text x="548" y="358" font-size="13" class="m">1600×900</text>
+  <rect x="726" y="304" width="186" height="92" rx="12" fill="#0F1320" stroke="#262E45"/>
+  <text x="746" y="336" font-size="17" class="t b">1080p</text><text x="746" y="358" font-size="13" class="m">1920×1080</text>
+  <rect x="924" y="304" width="186" height="92" rx="12" fill="#0F1320" stroke="#262E45"/>
+  <text x="944" y="336" font-size="17" class="t b">4K</text><text x="944" y="358" font-size="13" class="m">3840×2160</text>
+  <rect x="330" y="414" width="40" height="24" rx="12" fill="#262E45"/><circle cx="342" cy="426" r="9" fill="#98A1B5"/>
+  <text x="382" y="431" font-size="14" class="t">HiDPI</text><text x="436" y="431" font-size="13" class="m">Sharper, but uses much more memory and is slower to stream.</text>
+  <text x="330" y="480" font-size="13" class="m">WORKLOAD</text>
+  <rect x="330" y="492" width="252" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+  <text x="350" y="522" font-size="16" class="t b">Light</text><text x="350" y="546" font-size="13" class="m">Idle desktop, CLI bridge</text>
+  <rect x="594" y="492" width="252" height="84" rx="12" fill="#1A2033" stroke="#8AA2FF" stroke-width="2"/>
+  <text x="614" y="522" font-size="16" class="t b">Standard</text><text x="614" y="546" font-size="13" class="m">Browser, automation, dev server</text>
+  <rect x="858" y="492" width="252" height="84" rx="12" fill="#0F1320" stroke="#262E45"/>
+  <text x="878" y="522" font-size="16" class="t b">Heavy</text><text x="878" y="546" font-size="13" class="m">3D apps, many tabs, 4K capture</text>
+  <rect x="330" y="604" width="780" height="96" rx="12" fill="#5FE3A1" fill-opacity=".08" stroke="#5FE3A1" stroke-opacity=".5"/>
+  <text x="352" y="636" font-size="16" font-weight="700" fill="#5FE3A1">Fits in your memory</text>
+  <text x="352" y="662" font-size="13" class="m">Needs 2.73 GiB · Safe to use 7.10 GiB · 2.00 GiB stays free for macOS · Memory pressure Normal</text>
+  <text x="352" y="684" font-size="13" class="m">Creating a monitor asks for your Mac administrator password once.</text>
+  <rect x="330" y="740" width="100" height="40" rx="10" fill="#1A2033"/><text x="380" y="765" text-anchor="middle" font-size="14" class="t">Back</text>
+  <rect x="960" y="740" width="150" height="40" rx="10" fill="#8AA2FF"/><text x="1035" y="765" text-anchor="middle" font-size="14" font-weight="600" fill="#0B0E17">Create monitor</text>
+  <rect x="480" y="874" width="480" height="36" rx="18" fill="#F5B544"/>
+  <text x="720" y="898" text-anchor="middle" font-size="14" font-weight="700" fill="#1A1200">ILLUSTRATIVE MOCKUP · not a real capture</text>
+</svg>

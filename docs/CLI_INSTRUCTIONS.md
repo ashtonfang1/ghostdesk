@@ -1,4 +1,4 @@
-# GhostDesk CLI Instructions (v4.0.0)
+# GhostDesk CLI Instructions (v4.1.0)
 
 Complete command reference for `ghostdesk`, the unbounded RAM-gated multi-monitor manager for macOS. `ghostdesk help` prints the short version.
 

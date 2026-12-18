@@ -3,7 +3,7 @@
 # Monitor 0 is the host's original login session (read-only, protected).
 # Virtual monitors 1..N are isolated macOS Aqua sessions gated strictly by live RAM.
 
-GHOSTDESK_VERSION="4.0.0"
+GHOSTDESK_VERSION="4.1.0"
 # Fastest default display: the smallest standard HD size keeps Screen Sharing
 # encoding/decoding light. Pass --resolution to choose a bigger screen.
 FAST_VD_WIDTH=1280

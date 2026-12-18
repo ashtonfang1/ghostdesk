@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 940" role="img" aria-labelledby="t">
+  <title id="t">Illustrative mockup of the GhostDesk dashboard: memory panel, Monitor 0 protected, Monitor 1 running, Monitor 2 stopped</title>
+  <style>
+    text{font-family:-apple-system,BlinkMacSystemFont,'SF Pro Text','Helvetica Neue',Arial,sans-serif}
+    .t{fill:#E7EAF1}.m{fill:#98A1B5}.b{font-weight:700}
+  </style>
+  <defs>
+    <linearGradient id="pv" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#1E2A55"/><stop offset="1" stop-color="#0F1630"/></linearGradient>
+  </defs>
+  <rect width="1440" height="940" fill="#0B0E17"/>
+  <rect x="40" y="40" width="1360" height="800" rx="14" fill="#0F1320" stroke="#262E45"/>
+  <circle cx="72" cy="66" r="7" fill="#FF5F57"/><circle cx="94" cy="66" r="7" fill="#FEBC2E"/><circle cx="116" cy="66" r="7" fill="#28C840"/>
+  <text x="720" y="71" text-anchor="middle" font-size="14" class="m">GhostDesk</text>
+  <line x1="40" y1="92" x2="1400" y2="92" stroke="#262E45"/>
+  <rect x="41" y="93" width="259" height="746" fill="#0D111C"/>
+  <line x1="300" y1="92" x2="300" y2="840" stroke="#262E45"/>
+  <rect x="56" y="112" width="228" height="40" rx="8" fill="#1A2033"/>
+  <text x="76" y="138" font-size="15" class="t b">Monitors</text>
+  <text x="76" y="186" font-size="15" class="m">Logs</text>
+  <text x="76" y="226" font-size="15" class="m">Diagnostics</text>
+  <text x="76" y="266" font-size="15" class="m">Settings</text>
+  <text x="76" y="306" font-size="15" class="m">Updates</text>
+  <text x="332" y="146" font-size="28" class="t b">Monitors</text>
+  <text x="332" y="172" font-size="14" class="m">3 monitors · 1 running</text>
+  <rect x="1212" y="120" width="150" height="40" rx="10" fill="#8AA2FF"/>
+  <text x="1287" y="145" text-anchor="middle" font-size="15" font-weight="600" fill="#0B0E17">New monitor</text>
+  <rect x="332" y="196" width="1030" height="124" rx="12" fill="#131826" stroke="#262E45"/>
+  <text x="356" y="226" font-size="15" class="t b">Memory</text>
+  <text x="1338" y="226" text-anchor="end" font-size="13" fill="#5FE3A1">Memory OK</text>
+  <rect x="356" y="244" width="982" height="16" rx="8" fill="#1A2033"/>
+  <rect x="356" y="244" width="420" height="16" rx="8" fill="#3A4363"/>
+  <rect x="776" y="244" width="110" height="16" fill="#8AA2FF"/>
+  <rect x="886" y="244" width="120" height="16" fill="#F5B544" opacity=".55"/>
+  <text x="356" y="292" font-size="13" class="m">Your Mac 16.00 GiB · Free 9.10 GiB · Kept for macOS 2.00 GiB · Safe for new monitors 7.10 GiB</text>
+  <g>
+    <rect x="332" y="348" width="330" height="340" rx="12" fill="#131826" stroke="#262E45"/>
+    <text x="352" y="382" font-size="16" class="t b">0 · Your desktop</text>
+    <rect x="352" y="398" width="100" height="24" rx="12" fill="#1A2033"/>
+    <text x="402" y="415" text-anchor="middle" font-size="12" class="m">Protected</text>
+    <rect x="352" y="438" width="290" height="130" rx="8" fill="#0F1320" stroke="#262E45" stroke-dasharray="4 4"/>
+    <text x="497" y="508" text-anchor="middle" font-size="13" class="m">Read-only. Never previewed.</text>
+    <text x="352" y="600" font-size="13" class="m">GhostDesk never stops, hides or</text>
+    <text x="352" y="620" font-size="13" class="m">resizes this desktop.</text>
+  </g>
+  <g>
+    <rect x="682" y="348" width="330" height="340" rx="12" fill="#131826" stroke="#8AA2FF" stroke-opacity=".6"/>
+    <text x="702" y="382" font-size="16" class="t b">1 · Build box</text>
+    <rect x="702" y="398" width="84" height="24" rx="12" fill="#5FE3A1" fill-opacity=".15"/>
+    <circle cx="718" cy="410" r="4" fill="#5FE3A1"/>
+    <text x="728" y="415" font-size="12" fill="#5FE3A1">Running</text>
+    <rect x="702" y="438" width="290" height="130" rx="8" fill="url(#pv)"/>
+    <text x="847" y="508" text-anchor="middle" font-size="13" class="m">Preview placeholder</text>
+    <text x="702" y="594" font-size="13" class="m">1280×720 · standard</text>
+    <text x="702" y="614" font-size="13" class="m">1.90 of 2.73 GiB in use</text>
+    <rect x="702" y="632" width="60" height="34" rx="8" fill="#1A2033"/><text x="732" y="654" text-anchor="middle" font-size="13" class="t">Hide</text>
+    <rect x="772" y="632" width="120" height="34" rx="8" fill="#8AA2FF"/><text x="832" y="654" text-anchor="middle" font-size="13" font-weight="600" fill="#0B0E17">Open viewer</text>
+    <rect x="902" y="632" width="60" height="34" rx="8" fill="#1A2033"/><text x="932" y="654" text-anchor="middle" font-size="13" fill="#FF6B6B">Stop</text>
+  </g>
+  <g>
+    <rect x="1032" y="348" width="330" height="340" rx="12" fill="#131826" stroke="#262E45"/>
+    <text x="1052" y="382" font-size="16" class="t b">2 · Scratch</text>
+    <rect x="1052" y="398" width="80" height="24" rx="12" fill="#1A2033"/>
+    <text x="1092" y="415" text-anchor="middle" font-size="12" class="m">Stopped</text>
+    <rect x="1052" y="438" width="290" height="130" rx="8" fill="#0F1320" stroke="#262E45" stroke-dasharray="4 4"/>
+    <text x="1197" y="508" text-anchor="middle" font-size="13" class="m">Start it to see a preview</text>
+    <text x="1052" y="594" font-size="13" class="m">1280×720 · light</text>
+    <text x="1052" y="614" font-size="13" class="m">Needs 1.93 GiB to start</text>
+    <rect x="1052" y="632" width="80" height="34" rx="8" fill="#8AA2FF"/><text x="1092" y="654" text-anchor="middle" font-size="13" font-weight="600" fill="#0B0E17">Start</text>
+  </g>
+  <rect x="480" y="874" width="480" height="36" rx="18" fill="#F5B544"/>
+  <text x="720" y="898" text-anchor="middle" font-size="14" font-weight="700" fill="#1A1200">ILLUSTRATIVE MOCKUP · not a real capture</text>
+</svg>

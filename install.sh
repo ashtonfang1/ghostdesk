@@ -14,6 +14,26 @@ MONITOR_NAME=""
 NON_INTERACTIVE=0
 NO_CREATE=0
 HOME_MODE_BEFORE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 700)"
+GD_VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
+GD_VERSION="${GD_VERSION:-4.1.0}"
+
+# Safe key=value reader. Never sources or evaluates the file.
+env_get() {
+  local file="$1" key="$2" line val
+  [ -f "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    case "$line" in
+      "${key}="*)
+        val="${line#*=}"
+        val="${(Q)val}"
+        printf '%s' "$val"
+        return 0
+        ;;
+    esac
+  done < "$file"
+  return 0
+}
 
 usage() {
   echo "Usage: ./install.sh [--resolution <WxH|preset>] [--profile light|standard|heavy] [--hidpi] [--name \"<label>\"] [--non-interactive] [--no-create]"
@@ -115,14 +135,15 @@ case "$PROFILE" in
   *) echo "Error: Invalid profile '$PROFILE' (use light, standard, or heavy)."; exit 1 ;;
 esac
 
-echo "== GhostDesk 4.0.0 Installer (Infinite RAM-Gated Multi-Monitor Manager) =="
+echo "== GhostDesk $GD_VERSION Installer (RAM-gated multi-monitor manager) =="
 
 # ---- Retire legacy session LaunchAgents (data is kept and migrated below) ----
 retire_legacy_launchagents() {
   local sf sname suser suid plist
   for sf in "$GLOBAL_DIR"/sessions/*/session.env(N); do
     sname="${sf:h:t}"
-    suser="$(source "$sf" 2>/dev/null; echo "${SESSION_USER:-ghostdesk}")"
+    suser="$(env_get "$sf" SESSION_USER)"; suser="${suser:-ghostdesk}"
+    [[ "$suser" =~ ^[A-Za-z0-9_.-]+$ ]] || continue
     id "$suser" >/dev/null 2>&1 || continue
     suid="$(id -u "$suser")"
     plist="/Users/$suser/Library/LaunchAgents/com.ghostdesk.runner.$sname.plist"
@@ -132,7 +153,8 @@ retire_legacy_launchagents() {
   done
   if [ -f "$GLOBAL_DIR/config.env" ]; then
     local old_user
-    old_user="$(source "$GLOBAL_DIR/config.env" 2>/dev/null; echo "${BG_USER:-ghostdesk}")"
+    old_user="$(env_get "$GLOBAL_DIR/config.env" BG_USER)"; old_user="${old_user:-ghostdesk}"
+    [[ "$old_user" =~ ^[A-Za-z0-9_.-]+$ ]] || old_user="ghostdesk"
     if id "$old_user" >/dev/null 2>&1; then
       local old_uid="$(id -u "$old_user")"
       local old_plist="/Users/$old_user/Library/LaunchAgents/com.ghostdesk.runner.plist"
@@ -166,6 +188,10 @@ sudo cp "$REPO_DIR/scripts/runner.sh" "$GLOBAL_DIR/runner.sh"
 sudo cp "$REPO_DIR/scripts/speed.sh" "$GLOBAL_DIR/bin/ghostdesk-speed"
 sudo cp "$REPO_DIR/bin/ghostdesk" "$GLOBAL_DIR/bin/ghostdesk"
 sudo cp "$REPO_DIR/scripts/ram_guard.py" "$GLOBAL_DIR/bin/ram_guard.py"
+if [ -f "$REPO_DIR/VERSION" ]; then
+  sudo cp "$REPO_DIR/VERSION" "$GLOBAL_DIR/VERSION"
+  sudo chmod 644 "$GLOBAL_DIR/VERSION"
+fi
 sudo mkdir -p "$GLOBAL_DIR/examples"
 sudo cp -R "$REPO_DIR/examples/"* "$GLOBAL_DIR/examples/"
 if [ -f "$REPO_DIR/examples/heartbeat_worker.py" ]; then
@@ -299,6 +325,12 @@ grep -q 'export PATH="$HOME/.local/bin:$PATH"' "$HOME/.zshrc" 2>/dev/null || \
 export PATH="$BIN_DIR:$PATH"
 
 build_sessions_app() {
+  # The GhostDesk app bundle sets this: it is the native front end, so the
+  # legacy web-view shell is not needed.
+  if [ "${GHOSTDESK_SKIP_LEGACY_APP:-0}" = "1" ]; then
+    echo "Skipping the legacy GhostDesk Sessions web shell (native app installed)."
+    return 0
+  fi
   local app_dir="$HOME/Applications/GhostDesk Sessions.app"
   local res_dir="$app_dir/Contents/Resources"
   local macos_dir="$app_dir/Contents/MacOS"
@@ -320,9 +352,9 @@ build_sessions_app() {
   <key>CFBundleIdentifier</key>
   <string>com.ghostdesk.sessions</string>
   <key>CFBundleVersion</key>
-  <string>4.0.0</string>
+  <string>4.1.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>4.0.0</string>
+  <string>4.1.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>

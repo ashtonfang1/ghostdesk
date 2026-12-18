@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="t">
+  <title id="t">GhostDesk</title>
+  <rect width="64" height="64" rx="14" fill="#0B0E17"/>
+  <path transform="translate(10 8) scale(.75)" fill="#8AA2FF" fill-rule="evenodd" d="M8 48V28A16 16 0 0 1 40 28V48A5.33 5.33 0 0 1 29.33 48A5.33 5.33 0 0 1 18.67 48A5.33 5.33 0 0 1 8 48ZM17 29a3 3 0 1 0 0 .01ZM31 29a3 3 0 1 0 0 .01Z"/>
+</svg>
