@@ -3,7 +3,7 @@
 # Monitor 0 is the host's original login session (read-only, protected).
 # Virtual monitors 1..N are isolated macOS Aqua sessions gated strictly by live RAM.
 
-GHOSTDESK_VERSION="4.2.0"
+GHOSTDESK_VERSION="4.4.0"
 # Fastest default display: the smallest standard HD size keeps Screen Sharing
 # encoding/decoding light. Pass --resolution to choose a bigger screen.
 FAST_VD_WIDTH=1280
@@ -2260,10 +2260,12 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
   shutdown                                Stop jobs, viewer link, tunnel, sleep guard & Aqua session
   open-app "<App Name>" [args...]         Launch any macOS GUI app onto the monitor
   permissions [accessibility|input|screen|all]  Open the monitor's Privacy & Security panes (TinyRecorder, gclick, capture)
-  tinyrecorder [App Name]                 Launch TinyRecorder inside the monitor and open its permission panes
+  tinyrecorder [App Name]                 Install (if needed) and launch TinyRecorder inside the monitor, and open its permission panes
   exec "<command>"                        Run a synchronous shell/GUI command inside the monitor (up to 10 min)
   click [x y] [--button left|right|middle] [--double] [--count N] [--delay ms]
                                           Click inside the monitor's own screen (default: current cursor)
+  autoclicker [App Name|PATH] [--autoclicker-app PATH]
+                                          Copy an autoclicker app from this Mac's Applications folders into the monitor, launch it, and open its Accessibility pane
   set-cmd [--job <name>] "<command>"      Set command for the default workload or a named job
   start [--job <name>] ["<command>"]      Start a continuous job on the monitor
   stop [--job <name>|--all]               Stop a job gracefully (or --all jobs) without closing GUI apps
@@ -2278,9 +2280,10 @@ Per-monitor commands (target with -m <ID|name>; Monitor 0 only supports status):
 Diagnostics:
   doctor                                  Verify sharing ports, SSH keys, RAM guard, display & permissions
   perf                                    Show display load, Screen Sharing quality, top CPU processes & lag tips
-  automation start [--resolution 1920x1080|1366x768] [--macro PATH] [--background]
+  automation start [--resolution 1920x1080|1366x768] [--macro PATH] [--background] [--tinyrecorder] [--autoclicker]
                                           Guided setup: create/reuse a monitor, sign in, set 1x 60 Hz at (0, 0),
                                           grant permissions, test clicks, hide the viewer, run your macro
+                                          (TinyRecorder macros install TinyRecorder inside the monitor automatically)
   automation run <local_path|command> [args...]
                                           Copy a macro into the monitor and run it unchanged in its session
   automation check                        Audit displays, scaling, refresh, (0, 0) origin & permissions
@@ -2657,23 +2660,34 @@ EOF_DENV
 
   tinyrecorder)
     shift
-    if ! runner_alive; then
-      echo "Separate monitor $MONITOR_ID is offline. Run 'ghostdesk -m $MONITOR_ID boot' first."
+    require_python
+    AUTO_SCRIPT="$GLOBAL_DIR/bin/ghostdesk-automation"
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      AUTO_REPO_DIR="${0:A:h:h}"
+      AUTO_SCRIPT="$AUTO_REPO_DIR/scripts/automation_env.py"
+    fi
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      echo "GhostDesk automation helper is not installed. Run ./install.sh from the repo." >&2
       exit 1
     fi
-    TR_APP="${1:-TinyRecorder}"
-    enqueue_request "open-app" "default" "-a $(printf '%q' "$TR_APP")"
-    sleep 0.8
-    open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-    sleep 0.8
-    open_monitor_url "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"
-    echo "Launched '$TR_APP' inside monitor $MONITOR_ID ($BG_USER)."
-    echo "In the monitor's System Settings, add '$TR_APP' to both lists and turn its switch on:"
-    echo "  1. Privacy & Security -> Accessibility (playback / posting mouse clicks)"
-    echo "  2. Privacy & Security -> Input Monitoring (recording mouse and keyboard events)"
-    echo "Then quit and reopen '$TR_APP' inside the monitor."
-    echo "If '$TR_APP' is not found, install it in /Applications (or the monitor user's ~/Applications) so $BG_USER can open it."
-    echo "Hotkeys: F7/F8 are TinyRecorder's keys; F9 hides/shows the GhostDesk viewer."
+    "$PYTHON_BIN" "$AUTO_SCRIPT" tinyrecorder --global-dir "$GLOBAL_DIR" --users-root "$USERS_ROOT" --ghostdesk "$(self_bin)" --monitor "$MONITOR_ID" "$@"
+    exit $?
+    ;;
+
+  autoclicker)
+    shift
+    require_python
+    AUTO_SCRIPT="$GLOBAL_DIR/bin/ghostdesk-automation"
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      AUTO_REPO_DIR="${0:A:h:h}"
+      AUTO_SCRIPT="$AUTO_REPO_DIR/scripts/automation_env.py"
+    fi
+    if [ ! -f "$AUTO_SCRIPT" ]; then
+      echo "GhostDesk automation helper is not installed. Run ./install.sh from the repo." >&2
+      exit 1
+    fi
+    "$PYTHON_BIN" "$AUTO_SCRIPT" autoclicker --global-dir "$GLOBAL_DIR" --users-root "$USERS_ROOT" --ghostdesk "$(self_bin)" --monitor "$MONITOR_ID" "$@"
+    exit $?
     ;;
 
   open-app)

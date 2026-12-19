@@ -6,10 +6,13 @@ import contextlib
 import io
 import json
 import os
+import plistlib
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -38,6 +41,17 @@ def good_permissions():
 
 
 EXPECTED = {"width": 1920, "height": 1080, "refresh_hz": 60.0, "hidpi": False}
+
+
+def make_app_bundle(directory: Path, name: str, binary: str | None = None) -> Path:
+    app = directory / name
+    exe_name = binary or (name[:-4] if name.lower().endswith(".app") else name)
+    exe = app / "Contents" / "MacOS" / exe_name
+    exe.parent.mkdir(parents=True, exist_ok=True)
+    exe.write_text("#!/bin/sh\n", encoding="utf-8")
+    exe.chmod(0o755)
+    (app / "Contents" / "Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": exe_name}))
+    return app
 
 
 class VdisplayParserTests(unittest.TestCase):
@@ -168,6 +182,65 @@ class SetupStateTests(unittest.TestCase):
     def test_state_needle(self):
         self.assertEqual("ACTIVE 1920x1080@60Hz 1x" in "ACTIVE 1920x1080@60Hz 1x (displayID=7)", True)
         self.assertEqual("ACTIVE 1366x768@60Hz 1x" in "ACTIVE 1366x768@60Hz 1x (displayID=8)", True)
+
+
+class TinyRecorderDetectionTests(unittest.TestCase):
+    def test_macro_file_formats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "native.tinyrec").write_text("{}", encoding="utf-8")
+            (root / "task.rec").write_bytes(b"dummy")
+            (root / "text.trm").write_text("TINYRECORDER 1\n@0.000 MOVE 10 20\n", encoding="utf-8")
+            (root / "text.txt").write_text("TINYRECORDER 1\n@0.000 MOVE 10 20\n", encoding="utf-8")
+            (root / "bom.txt").write_text("\ufeffTINYRECORDER 1\n@0.000 MOVE 10 20\n", encoding="utf-8")
+            (root / "notes.txt").write_text("ordinary notes\n", encoding="utf-8")
+            (root / "saved.json").write_text(json.dumps({
+                "version": 3, "name": "Demo", "createdAt": 0,
+                "events": [{"kind": 5, "time": 0.0}],
+            }), encoding="utf-8")
+            (root / "plain.json").write_text(json.dumps({"events": [], "version": 1}), encoding="utf-8")
+            self.assertEqual(ae.tinyrecorder_macro_kind(root / "native.tinyrec"), "native")
+            self.assertEqual(ae.tinyrecorder_macro_kind(root / "task.rec"), "convert")
+            self.assertEqual(ae.tinyrecorder_macro_kind(root / "text.trm"), "convert")
+            self.assertEqual(ae.tinyrecorder_macro_kind(root / "text.txt"), "convert")
+            self.assertIsNone(ae.tinyrecorder_macro_kind(root / "bom.txt"))
+            self.assertIsNone(ae.tinyrecorder_macro_kind(root / "notes.txt"))
+            self.assertEqual(ae.tinyrecorder_macro_kind(root / "saved.json"), "native")
+            self.assertIsNone(ae.tinyrecorder_macro_kind(root / "plain.json"))
+            self.assertIsNone(ae.tinyrecorder_macro_kind(root / "missing.tinyrec"))
+            self.assertIsNone(ae.tinyrecorder_macro_kind(root))
+
+    def test_play_commands(self):
+        native = ae.tinyrecorder_play_command("macro/My Macro.tinyrec", "native", 1)
+        self.assertIn("--play", native)
+        self.assertIn("'./macro/My Macro.tinyrec'", native)
+        self.assertNotIn("--convert", native)
+        convert = ae.tinyrecorder_play_command("macro/demo.trm", "convert", 1)
+        self.assertIn("--convert", convert)
+        self.assertIn("--play", convert)
+        self.assertIn('"$TMP/macro.tinyrec"', convert)
+        self.assertIn("mktemp -d", convert)
+        self.assertIn("Monitor 1", convert)
+        download = ae.tinyrecorder_download_command()
+        self.assertIn(ae.TINYRECORDER_DOWNLOAD_URL, download)
+        self.assertIn(ae.TINYRECORDER_DOWNLOAD_SHA256, download)
+        self.assertIn("shasum -a 256", download)
+        self.assertIn('ditto "$APP" "$HOME/Applications/TinyRecorder.app"', download)
+        install = ae.tinyrecorder_install_command()
+        self.assertIn('APP="$GHOSTDESK_WORKSPACE/runtime/TinyRecorder.app"', install)
+        self.assertIn('ditto "$APP" "$HOME/Applications/TinyRecorder.app"', install)
+        preflight = ae.tinyrecorder_preflight_command(1)
+        self.assertIn(ae.TINYRECORDER_MARK_PREFLIGHT, preflight)
+        self.assertIn('"$TR" --play "$TMP"', preflight)
+        self.assertIn(ae.TINYRECORDER_PREFLIGHT_MACRO, preflight)
+
+    def test_parse_path_and_info(self):
+        path = "/Users/ghostdesk1/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder"
+        self.assertEqual(ae.parse_tinyrecorder_path(f"noise\nTINYRECORDER_APP={path}\n"), path)
+        self.assertEqual(ae.parse_tinyrecorder_path("nothing"), "")
+        info = ae.tinyrecorder_info(path, 1, "monitor", False)
+        self.assertEqual(info["app_bundle"], "/Users/ghostdesk1/Applications/TinyRecorder.app")
+        self.assertFalse(info["installed_now"])
 
 
 class MonitorHelperTests(unittest.TestCase):
@@ -503,6 +576,255 @@ class StartFlowTests(FakeCliCase):
         self.assertEqual(len(self.called("hide")), 1)
 
 
+    def test_start_tinyrecorder_installs_and_guides_permissions(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.disable_permissions("Accessibility (control apps)")
+        self.update_state(grant_on_permissions_cmd=True)
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")), \
+                mock.patch.object(ae, "can_prompt", return_value=True), \
+                mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_main(["start", "--resolution", "1920x1080", "--tinyrecorder"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("TinyRecorder installed from official release 1.9.0", out)
+        self.assertIn("/Users/ghostdesk1/Applications/TinyRecorder.app", out)
+        self.assertIn("Permissions PASS", out)
+        self.assertIn("Click test PASS", out)
+        self.assertIn("TinyRecorder is installed in Monitor 1", out)
+        self.assertIn("automation run /path/to/your-macro.tinyrec", out)
+        self.assertIn("TinyRecorder input check PASS", out)
+        self.assertIn("TinyRecorder's input check passed", out)
+        self.assertIn("Accessibility for /Users/ghostdesk1/Applications/TinyRecorder.app is not checked automatically", out)
+        downloads = [c for c in self.called("exec") if "ghostdesk-tinyrecorder-download" in c["args"][-1]]
+        self.assertEqual(len(downloads), 1)
+
+    def test_start_tinyrecorder_guides_permissions_when_helpers_already_pass(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True)
+        code, out, err = self.run_main(["start", "--resolution", "1920x1080", "--tinyrecorder", "--no-input"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("TinyRecorder input check PASS", out)
+        self.assertIn("Accessibility is not checked automatically", out)
+        self.assertIn("/Users/ghostdesk1/Applications/TinyRecorder.app", out)
+        self.assertIn("Helper permissions are granted, the click self-test passed, and TinyRecorder's input check passed.", out)
+        self.assertEqual(self.called("permissions"), [])
+        probes = [c for c in self.called("exec") if "ghostdesk-clickprobe" in c["args"][-1]]
+        self.assertEqual(len(probes), 1)
+
+    def test_start_tinyrecorder_input_monitoring_missing_stops_without_input(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True, tinyrecorder_input_monitoring=False)
+        code, out, err = self.run_main(["start", "--tinyrecorder", "--no-input", "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["permissions"]["pending"], ["TinyRecorder Input Monitoring"])
+        self.assertFalse(result["tinyrecorder"]["check"]["ok"])
+        self.assertFalse(result["tinyrecorder"]["check"]["input_monitoring"])
+        self.assertIsNone(result["click_test"])
+        self.assertIn("TinyRecorder permissions are not ready", err)
+        self.assertIn("/Users/ghostdesk1/Applications/TinyRecorder.app", err)
+        self.assertIn("Accessibility", err)
+        self.assertEqual(self.called("permissions"), [])
+        self.assertEqual(self.called("hide"), [])
+
+    def test_start_tinyrecorder_interactive_input_monitoring_retry_passes(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True)
+        failures = [
+            (False, "TinyRecorder: cannot monitor user input.", "TinyRecorder cannot monitor user input in Monitor 1."),
+            (True, "", ""),
+        ]
+        with mock.patch.object(ae, "check_tinyrecorder_cli", side_effect=failures), \
+                mock.patch.object(ae, "can_prompt", return_value=True), \
+                mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_main(["start", "--resolution", "1920x1080", "--tinyrecorder"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn("TinyRecorder permissions are not ready", out)
+        self.assertIn("Add TinyRecorder to both lists", out)
+        self.assertIn("TinyRecorder input check PASS", out)
+        self.assertIn("Click test PASS", out)
+        self.assertGreaterEqual(len(self.called("permissions")), 1)
+
+    def test_start_tinyrecorder_macos_13_download_fails(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(monitor_macos_version="13.6")
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")):
+            code, out, err = self.run_main(["start", "--tinyrecorder", "--no-input", "--json"])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("needs macOS 14 or later", result["error"])
+        self.assertIn("13.6", result["error"])
+        downloads = [c for c in self.called("exec") if "ghostdesk-tinyrecorder-download" in c["args"][-1]]
+        self.assertEqual(downloads, [])
+        self.assertEqual(self.called("permissions"), [])
+
+    def test_start_tinyrec_macro_resolves_tinyrecorder_once(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True, exec_output="TR macro ran", exec_code=0)
+        macro = self.root / "My Macro.tinyrec"
+        macro.write_text(json.dumps({
+            "version": 3, "name": "My Macro", "createdAt": 0,
+            "events": [{"kind": 5, "time": 0.0}],
+        }), encoding="utf-8")
+        code, out, err = self.run_main(["start", "--macro", str(macro), "--no-input", "--json"])
+        self.assertEqual(code, 0, err)
+        looks = [c for c in self.called("exec") if "ghostdesk-tinyrecorder-look" in c["args"][-1]]
+        self.assertEqual(len(looks), 1)
+        result = json.loads(out)
+        self.assertEqual(result["macro"]["runner"], "tinyrecorder")
+
+    def test_start_with_tinyrec_macro_runs_unchanged(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True, exec_output="TR macro ran", exec_code=0)
+        macro = self.root / "My Macro.tinyrec"
+        macro.write_text(json.dumps({
+            "version": 3, "name": "My Macro", "createdAt": 0,
+            "events": [{"kind": 5, "time": 0.0}],
+        }), encoding="utf-8")
+        code, out, err = self.run_main(["start", "--macro", str(macro), "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["tinyrecorder"])
+        self.assertFalse(result["tinyrecorder"]["installed_now"])
+        self.assertEqual(result["macro"]["runner"], "tinyrecorder")
+        self.assertEqual(result["macro"]["format"], "native")
+        self.assertIn("--play", result["macro"]["command"])
+        self.assertIn("'./macro/My Macro.tinyrec'", result["macro"]["command"])
+        self.assertNotIn("chmod", result["macro"]["command"])
+        self.assertIn("TR macro ran", result["macro"]["output"])
+        pushes = self.called("push")
+        self.assertEqual(pushes[-1]["args"][1:], [str(macro), "macro/My Macro.tinyrec"])
+
+    def test_start_tinyrecorder_install_failure_is_reported(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_download_fail=True)
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")):
+            code, out, err = self.run_main(["start", "--tinyrecorder", "--no-input", "--json"])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("Could not install TinyRecorder", result["error"])
+        self.assertEqual(self.called("permissions"), [])
+        self.assertEqual(self.called("hide"), [])
+
+    def test_start_autoclicker_installs_and_guides_accessibility(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        host_apps = self.root / "host-apps"
+        host_apps.mkdir()
+        app = make_app_bundle(host_apps, "AutoClicker.app", "AutoClicker")
+        with mock.patch.object(ae, "host_app_dirs", return_value=[host_apps]), \
+                mock.patch.object(ae, "can_prompt", return_value=True), \
+                mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_main(["start", "--resolution", "1920x1080", "--autoclicker"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"AutoClicker installed from host copy ({app})", out)
+        self.assertIn("/Users/ghostdesk1/Applications/AutoClicker.app", out)
+        self.assertIn("AutoClicker Accessibility is not checked automatically", out)
+        self.assertIn("Accessibility -> /Users/ghostdesk1/Applications/AutoClicker.app", out)
+        self.assertIn("Permissions PASS", out)
+        self.assertIn("Click test PASS", out)
+        self.assertIn("Helper permissions are granted, the click self-test passed, and AutoClicker's "
+                      "Accessibility was confirmed by you.", out)
+        self.assertIn("AutoClicker is ready in Monitor 1", out)
+        self.assertIn("Open AutoClicker in the monitor: ghostdesk -m 1 autoclicker", out)
+        self.assertEqual(len(self.called("hide")), 1)
+        perms = self.called("permissions")
+        self.assertEqual(len(perms), 1)
+        self.assertEqual(perms[0]["args"], ["permissions", "accessibility"])
+        pushes = self.called("push")
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/AutoClicker.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+
+    def test_start_autoclicker_local_name_used_in_summary(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        host_apps = self.root / "host-apps"
+        host_apps.mkdir()
+        app = make_app_bundle(host_apps, "Auto Clicker for Mac.app", "Auto Clicker for Mac")
+        custom_path = "/Users/ghostdesk1/Applications/Auto Clicker for Mac.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae, "host_app_dirs", return_value=[host_apps]), \
+                mock.patch.object(ae, "can_prompt", return_value=True), \
+                mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_main(["start", "--resolution", "1920x1080", "--autoclicker"])
+        self.assertEqual(code, 0, out + err)
+        self.assertIn(f"Auto Clicker for Mac installed from host copy ({app})", out)
+        self.assertIn("and Auto Clicker for Mac's Accessibility was confirmed by you.", out)
+        self.assertIn("Open Auto Clicker for Mac in the monitor: ghostdesk -m 1 autoclicker", out)
+        self.assertNotIn("AutoClicker's Accessibility", out)
+        self.assertIn("Grant any other permission Auto Clicker for Mac asks for inside the monitor", out)
+        self.assertNotIn("Input Monitoring and Screen Recording are not required", out)
+
+    def test_start_autoclicker_no_input_stops_before_click_test(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True)
+        code, out, err = self.run_main(["start", "--autoclicker", "--no-input", "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["permissions"]["pending"], ["AutoClicker Accessibility"])
+        self.assertFalse(result["autoclicker"]["check"]["ok"])
+        self.assertEqual(result["autoclicker"]["check"]["accessibility"], "not checked automatically")
+        self.assertIsNone(result["click_test"])
+        self.assertIn("AutoClicker Accessibility is not checked automatically", err)
+        self.assertIn("Accessibility -> /Users/ghostdesk1/Applications/AutoClicker.app", err)
+        self.assertIn("Open its pane in the monitor: ghostdesk -m 1 permissions accessibility", err)
+        self.assertEqual(self.called("permissions"), [])
+        self.assertEqual(self.called("hide"), [])
+
+    def test_start_autoclicker_check_present_when_helper_permissions_block(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.disable_permissions("Accessibility (control apps)")
+        self.update_state(autoclicker_installed=True)
+        code, out, err = self.run_main(["start", "--autoclicker", "--no-input", "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("Accessibility (control apps)", result["permissions"]["pending"])
+        self.assertIn("autoclicker", result)
+        self.assertFalse(result["autoclicker"]["check"]["ok"])
+        self.assertIn("not confirmed during setup", result["autoclicker"]["check"]["message"])
+        self.assertIsNone(result["click_test"])
+        self.assertEqual(self.called("permissions"), [])
+        self.assertEqual(self.called("hide"), [])
+
+    def test_start_autoclicker_local_bundle_and_skip(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = self.root / "CustomClicker.app"
+        exe = app / "Contents" / "MacOS" / "CustomClicker"
+        exe.parent.mkdir(parents=True)
+        exe.write_text("#!/bin/sh\n", encoding="utf-8")
+        exe.chmod(0o755)
+        custom_path = "/Users/ghostdesk1/Applications/CustomClicker.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae, "can_prompt", return_value=True), \
+                mock.patch("builtins.input", return_value="s"), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_main(["start", "--autoclicker", "--autoclicker-app", str(app), "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["verified"])
+        self.assertEqual(result["permissions"]["pending"], ["CustomClicker Accessibility"])
+        self.assertTrue(result["permissions"]["skipped"])
+        self.assertTrue(result["autoclicker"]["check"]["skipped"])
+        self.assertEqual(result["autoclicker"]["app_bundle"], custom_path)
+        self.assertIsNone(result["click_test"])
+        pushes = self.called("push")
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/CustomClicker.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(self.called("hide"), [])
+
+
 class RunMacroTests(FakeCliCase):
     def test_run_file_with_args_foreground(self):
         self.make_monitor(1, online=True)
@@ -626,6 +948,170 @@ class RunMacroTests(FakeCliCase):
         self.assertEqual(self.called("push"), [])
 
 
+    def make_tinyrec_macro(self, name: str = "Demo.tinyrec", kind: str = "native") -> Path:
+        path = self.root / name
+        if kind == "native":
+            path.write_text(json.dumps({
+                "version": 3, "name": "Demo", "createdAt": 0,
+                "events": [{"kind": 5, "time": 0.0}],
+            }), encoding="utf-8")
+        elif kind == "trm":
+            path.write_text("TINYRECORDER 1\n@0.000 MOVE 10 20\n", encoding="utf-8")
+        else:
+            path.write_bytes(b"dummy")
+        return path
+
+    def test_run_tinyrecorder_native_macro(self):
+        self.make_monitor(1, online=True)
+        self.update_state(tinyrecorder_installed=True, exec_output="TR says hi", exec_code=0)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", str(macro)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["runner"], "tinyrecorder")
+        self.assertEqual(result["format"], "native")
+        self.assertEqual(result["workspace_path"], "macro/Demo.tinyrec")
+        self.assertIn("--play", result["command"])
+        self.assertIn("./macro/Demo.tinyrec", result["command"])
+        self.assertNotIn("--convert", result["command"])
+        self.assertFalse(result["tinyrecorder"]["installed_now"])
+        pushes = self.called("push")
+        self.assertEqual(pushes[-1]["args"][1:], [str(macro), "macro/Demo.tinyrec"])
+        self.assertEqual(self.called("exec")[-1]["args"][-1], result["command"])
+
+    def test_run_tinyrecorder_trm_converts_first(self):
+        self.make_monitor(1, online=True)
+        self.update_state(tinyrecorder_installed=True, exec_output="converted", exec_code=0)
+        macro = self.make_tinyrec_macro("Demo.trm", "trm")
+        code, out, err = self.run_run(["--json", str(macro)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result["runner"], "tinyrecorder")
+        self.assertEqual(result["format"], "convert")
+        self.assertIn("--convert", result["command"])
+        self.assertIn("--play", result["command"])
+        self.assertIn('"$TMP/macro.tinyrec"', result["command"])
+
+    def test_run_tinyrecorder_background_macro(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--background", "--json", str(macro)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mode"], "background")
+        self.assertEqual(result["job"], "macro")
+        self.assertEqual(result["runner"], "tinyrecorder")
+        self.assertIn("--play", result["command"])
+        starts = self.called("start")
+        self.assertEqual(starts[-1]["args"][:3], ["start", "--job", "macro"])
+        self.assertIn("ghostdesk-tinyrecorder-look", " ".join(
+            c["args"][-1] for c in self.called("exec") if c["args"][0] == "exec"))
+
+    def test_run_tinyrecorder_missing_host_app_fails(self):
+        self.make_monitor(1, online=True)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", "--tinyrecorder-app", "/missing/TinyRecorder.app", str(macro)])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertIn("TinyRecorder app not found", result["error"])
+        self.assertEqual(self.called("push"), [])
+
+    def test_run_tinyrecorder_rejects_extra_args(self):
+        self.make_monitor(1, online=True)
+        self.update_state(tinyrecorder_installed=True)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", str(macro), "--", "--flag"])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertIn("does not accept extra arguments", result["error"])
+        self.assertEqual(self.called("push"), [])
+        self.assertEqual(self.called("exec"), [])
+
+    def test_run_tinyrecorder_downloads_when_missing(self):
+        self.make_monitor(1, online=True)
+        macro = self.make_tinyrec_macro()
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")):
+            code, out, err = self.run_run(["--json", str(macro)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["tinyrecorder"]["installed_now"])
+        self.assertIn("official release", result["tinyrecorder"]["source"])
+        downloads = [c for c in self.called("exec") if "ghostdesk-tinyrecorder-download" in c["args"][-1]]
+        self.assertEqual(len(downloads), 1)
+
+    def test_run_tinyrecorder_copies_host_app(self):
+        self.make_monitor(1, online=True)
+        app = self.root / "TinyRecorder.app"
+        binary = app / "Contents" / "MacOS" / "TinyRecorder"
+        binary.parent.mkdir(parents=True)
+        binary.write_text("#!/bin/sh\n", encoding="utf-8")
+        binary.chmod(0o755)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", "--tinyrecorder-app", str(app), str(macro)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["tinyrecorder"]["installed_now"])
+        self.assertIn("host copy", result["tinyrecorder"]["source"])
+        pushes = self.called("push")
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/TinyRecorder.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-tinyrecorder-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+
+    def test_run_tinyrecorder_install_failure(self):
+        self.make_monitor(1, online=True)
+        self.update_state(tinyrecorder_download_fail=True)
+        macro = self.make_tinyrec_macro()
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")):
+            code, out, err = self.run_run(["--json", str(macro)])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertIn("Could not install TinyRecorder", result["error"])
+        self.assertEqual(self.called("push"), [])
+
+    def test_run_tinyrecorder_permission_error_adds_hints(self):
+        self.make_monitor(1, online=True)
+        self.update_state(
+            tinyrecorder_installed=True, exec_code=1,
+            exec_output="TinyRecorder: cannot monitor user input. Enable Input Monitoring in System Settings before playing.",
+        )
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", str(macro)])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        hints = " ".join(result.get("hints") or [])
+        self.assertIn("Input Monitoring", hints)
+        self.assertIn("TinyRecorder", hints)
+        self.assertIn("ghostdesk -m 1 permissions input", hints)
+
+    def test_run_tinyrecorder_command_executes_in_workspace(self):
+        self.make_monitor(1, online=True)
+        self.update_state(tinyrecorder_installed=True)
+        macro = self.make_tinyrec_macro()
+        code, out, err = self.run_run(["--json", str(macro)])
+        result = json.loads(out)
+        workspace = self.global_dir / "monitors" / "m1" / "workspace"
+        fake_home = self.root / "home"
+        fake_app = fake_home / "Applications" / "TinyRecorder.app" / "Contents" / "MacOS" / "TinyRecorder"
+        fake_app.parent.mkdir(parents=True)
+        fake_app.write_text(
+            "#!/bin/sh\n"
+            "if [ \"$1\" = \"--play\" ]; then echo \"PLAYED $2\"; exit 0; fi\n"
+            "exit 3\n",
+            encoding="utf-8",
+        )
+        fake_app.chmod(0o755)
+        env = os.environ.copy()
+        env["HOME"] = str(fake_home)
+        local = subprocess.run(["/bin/sh", "-c", result["command"]], cwd=workspace,
+                               capture_output=True, text=True, env=env)
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertIn("PLAYED ./macro/Demo.tinyrec", local.stdout)
+
+
 class DefaultMonitorTests(FakeCliCase):
     def test_setup_uses_default_monitor_without_m(self):
         self.make_monitor(2, online=True, viewer="HIDDEN")
@@ -653,6 +1139,417 @@ class DefaultMonitorTests(FakeCliCase):
         self.assertEqual(result["monitor"], 1)
         probes = [c for c in self.called("exec") if "ghostdesk-clickprobe" in c["args"][-1]]
         self.assertEqual(len(probes), 1)
+
+
+class AutoclickerCommandTests(FakeCliCase):
+    def setUp(self):
+        super().setUp()
+        self.host_system = self.root / "host-system-apps"
+        self.host_user = self.root / "host-user-apps"
+        self.host_system.mkdir()
+        self.host_user.mkdir()
+        self._host_patch = mock.patch.object(ae, "host_app_dirs",
+                                             side_effect=lambda: [self.host_system, self.host_user])
+        self._host_patch.start()
+
+    def tearDown(self):
+        self._host_patch.stop()
+        super().tearDown()
+
+    def run_autoclicker(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ae.main(["autoclicker"] + self.hidden_args() + list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def make_app(self, name: str = "AutoClicker.app", binary: str = "AutoClicker") -> Path:
+        return make_app_bundle(self.root, name, binary)
+
+    def test_autoclicker_missing_local_app_fails_with_guidance(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("AutoClicker app not found", result["error"])
+        self.assertIn("/Applications", result["error"])
+        self.assertIn("~/Applications", result["error"])
+        self.assertIn("--autoclicker-app", result["error"])
+        self.assertEqual(self.called("push"), [])
+        self.assertEqual(self.called("permissions"), [])
+        self.assertEqual(self.called("view"), [])
+
+    def test_autoclicker_missing_app_lists_clicker_candidates(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        make_app_bundle(self.host_system, "iClicker.app", "iClicker")
+        code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 2)
+        error = json.loads(out)["error"]
+        self.assertIn("Local apps with 'click' in the name: iClicker", error)
+        self.assertIn('autoclicker "iClicker"', error)
+        self.update_state(autoclicker_install_path="/Users/ghostdesk1/Applications/iClicker.app")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "iClicker"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["installed_now"])
+        self.assertEqual(result["autoclicker"]["app_name"], "iClicker")
+        self.assertEqual(result["launched"], "/Users/ghostdesk1/Applications/iClicker.app")
+
+    def test_autoclicker_other_app_named_auto_clicker_gets_generic_guidance(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        make_app_bundle(self.host_system, "Auto Clicker.app", "Auto Clicker")
+        self.update_state(autoclicker_install_path="/Users/ghostdesk1/Applications/Auto Clicker.app")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Grant any other permission Auto Clicker asks for inside the monitor", out)
+        self.assertNotIn("not required", out)
+        self.assertNotIn("Option+Command+S", out)
+        self.assertIn("with its own buttons or shortcuts", out)
+
+    def test_autoclicker_text_guide_mentions_path_and_shortcuts(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1"])
+        self.assertEqual(code, 0, err)
+        self.assertIn("Using AutoClicker already in Monitor 1: /Users/ghostdesk1/Applications/AutoClicker.app", out)
+        self.assertIn("Launched /Users/ghostdesk1/Applications/AutoClicker.app inside Monitor 1", out)
+        self.assertIn("Accessibility -> /Users/ghostdesk1/Applications/AutoClicker.app", out)
+        self.assertIn("Input Monitoring and Screen Recording are not required for AutoClicker", out)
+        self.assertIn("Option+Command+S and Option+Command+X", out)
+        self.assertIn("host cursor stays untouched", out)
+
+    def test_autoclicker_custom_app_name_does_not_install(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "AutoClicker for Mac"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertFalse(result["installed_now"])
+        self.assertEqual(result["launched"], "AutoClicker for Mac")
+        self.assertEqual(result["autoclicker"]["source"], "installed app")
+        self.assertEqual(result["permission_panes"], ["accessibility"])
+        self.assertEqual(self.load_state()["opened_app"], "AutoClicker for Mac")
+        execs = self.called("exec")
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["args"][-1], "open -a 'AutoClicker for Mac'")
+        self.assertEqual(self.called("push"), [])
+
+    def test_autoclicker_explicit_path_replaces_same_named_monitor_app(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = self.make_app()
+        self.update_state(autoclicker_installed=True)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "--autoclicker-app", str(app)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["installed_now"])
+        self.assertIn("host copy", result["autoclicker"]["source"])
+        pushes = self.called("push")
+        self.assertEqual(len(pushes), 1)
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/AutoClicker.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+        looks = [c for c in self.called("exec") if "ghostdesk-autoclicker-look" in c["args"][-1]]
+        self.assertEqual(looks, [])
+
+    def test_autoclicker_default_name_uses_default_app(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "AutoClicker"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertFalse(result["installed_now"])
+        self.assertEqual(result["launched"], "/Users/ghostdesk1/Applications/AutoClicker.app")
+        self.assertEqual(result["autoclicker"]["source"], "monitor")
+        looks = [c for c in self.called("exec") if "ghostdesk-autoclicker-look" in c["args"][-1]]
+        self.assertEqual(len(looks), 1)
+
+    def test_autoclicker_copies_local_app_bundle(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = self.make_app("CustomClicker.app", "CustomClicker")
+        custom_path = "/Users/ghostdesk1/Applications/CustomClicker.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "--autoclicker-app", str(app)])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["installed_now"])
+        self.assertIn("host copy", result["autoclicker"]["source"])
+        self.assertEqual(result["launched"], custom_path)
+        pushes = self.called("push")
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/CustomClicker.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(self.load_state()["opened_app"], custom_path)
+
+    def test_autoclicker_reuses_installed_app(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertFalse(result["installed_now"])
+        self.assertEqual(result["autoclicker"]["source"], "monitor")
+        looks = [c for c in self.called("exec") if "ghostdesk-autoclicker-look" in c["args"][-1]]
+        self.assertEqual(len(looks), 1)
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(installs, [])
+
+    def test_autoclicker_finds_local_host_app_by_name(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = make_app_bundle(self.host_system, "Auto Clicker for Mac.app", "Auto Clicker for Mac")
+        custom_path = "/Users/ghostdesk1/Applications/Auto Clicker for Mac.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["installed_now"])
+        self.assertEqual(result["launched"], custom_path)
+        self.assertEqual(result["autoclicker"]["app_name"], "Auto Clicker for Mac")
+        self.assertEqual(result["autoclicker"]["source"], f"host copy ({app})")
+        pushes = self.called("push")
+        self.assertEqual(pushes[0]["args"][1:], [str(app), "runtime/Auto Clicker for Mac.app"])
+        installs = [c for c in self.called("exec") if "ghostdesk-autoclicker-install" in c["args"][-1]]
+        self.assertEqual(len(installs), 1)
+
+    def test_autoclicker_prefers_exact_autoclicker_app_in_local_applications(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        make_app_bundle(self.host_user, "Auto Clicker for Mac.app", "Auto Clicker for Mac")
+        exact = make_app_bundle(self.host_system, "AutoClicker.app", "AutoClicker")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result["autoclicker"]["source"], f"host copy ({exact})")
+        self.assertEqual(result["launched"], "/Users/ghostdesk1/Applications/AutoClicker.app")
+
+    def test_autoclicker_uses_user_applications_folder(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = make_app_bundle(self.host_user, "Fast AutoClicker.app", "FastAutoClicker")
+        custom_path = "/Users/ghostdesk1/Applications/Fast AutoClicker.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertEqual(result["autoclicker"]["source"], f"host copy ({app})")
+        self.assertEqual(result["launched"], custom_path)
+        self.assertEqual(result["autoclicker"]["app_name"], "Fast AutoClicker")
+
+    def test_autoclicker_named_app_copies_local_bundle(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = make_app_bundle(self.host_user, "AutoClicker for Mac.app", "AutoClicker for Mac")
+        custom_path = "/Users/ghostdesk1/Applications/AutoClicker for Mac.app"
+        self.update_state(autoclicker_install_path=custom_path)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "AutoClicker for Mac"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["installed_now"])
+        self.assertEqual(result["launched"], custom_path)
+        self.assertEqual(result["autoclicker"]["source"], f"host copy ({app})")
+        self.assertEqual(self.load_state()["opened_app"], custom_path)
+
+    def test_autoclicker_copy_and_argument_failures(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        app = self.make_app()
+        self.update_state(autoclicker_install_fail=True)
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "--autoclicker-app", str(app)])
+        self.assertEqual(code, 2)
+        self.assertIn("Could not install AutoClicker.app", json.loads(out)["error"])
+        self.assertEqual(self.called("permissions"), [])
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "--autoclicker-app", "/missing/Clicker.app"])
+        self.assertEqual(code, 2)
+        self.assertIn("AutoClicker app not found", json.loads(out)["error"])
+        broken = self.root / "Broken.app"
+        broken.mkdir()
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "--autoclicker-app", str(broken)])
+        self.assertEqual(code, 2)
+        self.assertIn("AutoClicker app not found", json.loads(out)["error"])
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json", "AutoClicker for Mac",
+                                                   "--autoclicker-app", str(app)])
+        self.assertEqual(code, 2)
+        self.assertIn("not both", json.loads(out)["error"])
+
+    def test_autoclicker_launch_failure_reports_error(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True, open_app_fail=True,
+                          open_app_fail_message="The application cannot be opened.")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("cannot be opened", result["open_error"])
+        self.assertEqual(result["permission_panes"], ["accessibility"])
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_autoclicker(["--monitor", "1", "AutoClicker for Mac"])
+        self.assertEqual(code, 1)
+        self.assertIn("Could not launch AutoClicker for Mac", out)
+        self.assertIn("--autoclicker-app /path/to/App.app", out)
+        self.assertIn("/Applications or ~/Applications", out)
+        self.assertNotIn("AutoClicker for Mac.app", out)
+        self.assertIn("Open the viewer yourself", out)
+
+    def test_autoclicker_offline_and_help(self):
+        self.make_monitor(1, online=False)
+        code, out, err = self.run_autoclicker(["--monitor", "1", "--json"])
+        self.assertEqual(code, 2)
+        self.assertIn("offline", json.loads(out)["error"])
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as ctx:
+                ae.main(["autoclicker", "--help"])
+        self.assertEqual(ctx.exception.code, 0)
+        text = out.getvalue()
+        self.assertIn("usage: ghostdesk [-m <ID>] autoclicker", text)
+        self.assertIn("--autoclicker-app", text)
+        self.assertIn("Applications folders", text)
+        self.assertIn("/Applications or ~/Applications", text)
+
+    def test_autoclicker_commands_and_bundle_helpers(self):
+        look = ae.autoclicker_look_command()
+        self.assertIn("ghostdesk-autoclicker-look", look)
+        self.assertIn("AutoClicker.app", look)
+        self.assertIn("Contents/MacOS/AutoClicker", look)
+        install = ae.autoclicker_install_command()
+        self.assertIn("ghostdesk-autoclicker-install", install)
+        self.assertIn("ditto \"$APP\"", install)
+        self.assertIn("xattr -dr com.apple.quarantine", install)
+        self.assertIn("chmod +x", install)
+        app = self.make_app("My Clicker.app", "ClickerBin")
+        self.assertEqual(ae.app_bundle_binary(app), "Contents/MacOS/ClickerBin")
+        self.assertTrue(ae.autoclicker_app_ok(app))
+        self.assertFalse(ae.autoclicker_app_ok(self.root / "Nope.app"))
+        for name in ("AutoClicker.app", "Auto Clicker.app", "Auto-Clicker.app", "AutoClicker for Mac.app",
+                     "Fast AutoClicker.app", "Auto Mouse Clicker.app", "Mouse Clicker.app", "Fast Clicker.app"):
+            self.assertTrue(ae.autoclicker_name_matches(name), name)
+        for name in ("TinyRecorder.app", "Calculator.app", "Clicker.app", "iClicker.app", "Presentation Clicker.app"):
+            self.assertFalse(ae.autoclicker_name_matches(name), name)
+        self.assertTrue(ae.autoclicker_is_default_auto_clicker(
+            {"app_bundle": "/Applications/AutoClicker.app", "app_name": "AutoClicker"}))
+        self.assertFalse(ae.autoclicker_is_default_auto_clicker(
+            {"app_bundle": "/Applications/Auto Clicker.app", "app_name": "Auto Clicker"}))
+        dirs = [self.host_system, self.host_user]
+        local = make_app_bundle(self.host_user, "Auto Clicker for Mac.app", "Auto Clicker for Mac")
+        self.assertEqual(ae.find_host_autoclicker_app(None, dirs), (local, ""))
+        self.assertEqual(ae.find_host_app_by_name("Auto Clicker for Mac", dirs), local)
+        self.assertEqual(ae.find_host_app_by_name("Auto Clicker", dirs), local)
+        exact = make_app_bundle(self.host_system, "AutoClicker.app", "AutoClicker")
+        self.assertEqual(ae.find_host_autoclicker_app(None, dirs), (exact, ""))
+        self.assertEqual(ae.find_host_app_by_name("AutoClicker", dirs), exact)
+        self.assertEqual(ae.find_host_app_by_name("AutoClicker.app", dirs), exact)
+        self.assertIsNone(ae.find_host_app_by_name("TinyRecorder", dirs))
+        missing, error = ae.find_host_autoclicker_app("Nope App", dirs)
+        self.assertIsNone(missing)
+        self.assertIn("not found", error)
+        missing, error = ae.find_host_autoclicker_app(str(self.root / "Nope.app"), dirs)
+        self.assertIsNone(missing)
+        self.assertIn("AutoClicker app not found", error)
+        help_lines = ae.autoclicker_permission_help(
+            2, {"app_bundle": "/Applications/My Clicker.app", "app_name": "My Clicker"})
+        joined = "\n".join(help_lines)
+        self.assertIn("/Applications/My Clicker.app", joined)
+        self.assertIn("Grant any other permission My Clicker asks for inside the monitor", joined)
+        self.assertNotIn("not required", joined)
+        default_help = "\n".join(ae.autoclicker_permission_help(
+            2, {"app_bundle": "/Applications/AutoClicker.app", "app_name": "AutoClicker"}))
+        self.assertIn("Input Monitoring and Screen Recording are not required for AutoClicker", default_help)
+        parsed = ae.build_parser().parse_args(
+            ["start", "--autoclicker", "--autoclicker-app", "/Applications/My Clicker.app"])
+        self.assertTrue(parsed.autoclicker)
+        self.assertEqual(parsed.autoclicker_app, "/Applications/My Clicker.app")
+        perm = ae.permission_help_text(parsed, 1, autoclicker_app="/Applications/My Clicker.app")
+        self.assertIn("My Clicker", perm)
+        self.assertIn("/Applications/My Clicker.app", perm)
+        self.assertIn("Grant any other permission", perm)
+        default_perm = ae.permission_help_text(parsed, 1, autoclicker_app="/Applications/AutoClicker.app")
+        self.assertIn("not needed for AutoClicker", default_perm)
+
+    @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed here")
+    def test_autoclicker_commands_pass_zsh_syntax(self):
+        zsh = shutil.which("zsh")
+        commands = [
+            ae.autoclicker_look_command(),
+            ae.autoclicker_look_command("My Clicker.app", "Contents/MacOS/My Clicker"),
+            ae.autoclicker_install_command(),
+            ae.autoclicker_install_command("My Clicker.app", "Contents/MacOS/My Clicker"),
+        ]
+        for cmd in commands:
+            proc = subprocess.run([zsh, "-n", "-c", cmd], capture_output=True, text=True, timeout=10)
+            self.assertEqual(proc.returncode, 0, proc.stderr + "\n" + cmd)
+
+
+class TinyRecorderCommandTests(FakeCliCase):
+    def run_tinyrecorder(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = ae.main(["tinyrecorder"] + self.hidden_args() + list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def test_tinyrecorder_command_installs_launches_and_opens_panes(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        with mock.patch.object(ae, "find_host_tinyrecorder_app", return_value=(None, "")), \
+                mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_tinyrecorder(["--monitor", "1", "--json"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["installed_now"])
+        self.assertEqual(result["launched"], "/Users/ghostdesk1/Applications/TinyRecorder.app")
+        self.assertTrue(result["viewer_opened"])
+        self.assertEqual(result["permission_panes"], ["accessibility", "input"])
+        self.assertEqual(self.load_state()["opened_app"], "/Users/ghostdesk1/Applications/TinyRecorder.app")
+        self.assertEqual(len(self.called("view")), 1)
+        perms = self.called("permissions")
+        self.assertEqual([c["args"][1] for c in perms], ["accessibility", "input"])
+
+    def test_tinyrecorder_command_custom_app_does_not_install(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_tinyrecorder(["--monitor", "1", "--json", "TinyTask"])
+        self.assertEqual(code, 0, err)
+        result = json.loads(out)
+        self.assertFalse(result["installed_now"])
+        self.assertEqual(result["launched"], "TinyTask")
+        self.assertEqual(self.load_state()["opened_app"], "TinyTask")
+        execs = self.called("exec")
+        self.assertEqual(len(execs), 1)
+        self.assertEqual(execs[0]["args"][-1], "open -a TinyTask")
+
+    def test_tinyrecorder_command_launch_failure_reports_error(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(tinyrecorder_installed=True, open_app_fail=True,
+                          open_app_fail_message="The application cannot be opened.")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            code, out, err = self.run_tinyrecorder(["--monitor", "1", "--json"])
+        self.assertEqual(code, 1)
+        result = json.loads(out)
+        self.assertFalse(result["ok"])
+        self.assertIn("cannot be opened", result["open_error"])
+        self.assertEqual(result["permission_panes"], ["accessibility", "input"])
+        code, out, err = self.run_tinyrecorder(["--monitor", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("Could not launch", out)
+        self.assertIn("quit it first", out)
+
+    def test_tinyrecorder_command_offline_fails(self):
+        self.make_monitor(1, online=False)
+        code, out, err = self.run_tinyrecorder(["--monitor", "1", "--json"])
+        self.assertEqual(code, 2)
+        result = json.loads(out)
+        self.assertIn("offline", result["error"])
 
 
 @unittest.skipUnless(shutil.which("zsh"), "zsh is not installed here")
@@ -693,6 +1590,29 @@ class ZshWrapperTests(FakeCliCase):
         help_proc = self.run_wrapper(["automation", "start", "--help"])
         self.assertEqual(help_proc.returncode, 0)
         self.assertIn("--macro", help_proc.stdout)
+        self.assertIn("--tinyrecorder", help_proc.stdout)
+        self.assertIn("--autoclicker", help_proc.stdout)
+
+    def test_wrapper_autoclicker_passes_monitor_and_app(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        self.update_state(autoclicker_installed=True)
+        proc = self.run_wrapper(["-m", "1", "autoclicker", "AutoClicker for Mac"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Launched AutoClicker for Mac inside Monitor 1", proc.stdout)
+        self.assertIn("Accessibility", proc.stdout)
+        self.assertEqual(self.load_state()["opened_app"], "AutoClicker for Mac")
+        perms = self.called("permissions")
+        self.assertEqual(perms[-1]["args"], ["permissions", "accessibility"])
+
+    def test_wrapper_tinyrecorder_passes_monitor_and_app(self):
+        self.make_monitor(1, online=True, viewer="HIDDEN")
+        with mock.patch.object(ae.time, "sleep", return_value=None):
+            proc = self.run_wrapper(["-m", "1", "tinyrecorder", "TinyTask"])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("Launched TinyTask inside Monitor 1", proc.stdout)
+        self.assertEqual(self.load_state()["opened_app"], "TinyTask")
+        execs = self.called("exec")
+        self.assertTrue(any(c["args"][-1] == "open -a TinyTask" for c in execs))
 
 
 if __name__ == "__main__":

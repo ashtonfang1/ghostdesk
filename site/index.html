@@ -127,7 +127,7 @@ ghostdesk -m "Macro box" peek --open /tmp/macro-box.png</pre>
         <div class="grid cols-2">
           <div class="card">
             <h3>One guided command</h3>
-            <p><code>ghostdesk automation start</code> finds or creates a monitor, waits for sign-in, sets 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768 with the main display at <code>(0, 0)</code>, walks through permissions, runs an app-agnostic click test, hides the viewer, and runs your macro unchanged. Re-run it any time to resume.</p>
+            <p><code>ghostdesk automation start</code> finds or creates a monitor, waits for sign-in, sets 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768 with the main display at <code>(0, 0)</code>, walks through permissions, runs an app-agnostic click test, hides the viewer, and runs your macro unchanged. Re-run it any time to resume. TinyRecorder macro files install TinyRecorder inside the monitor when needed and run unchanged through its command-line player. For repeated clicks, <code>ghostdesk -m 1 autoclicker</code> finds a real autoclicker app in your Mac's local Applications folders (for example <code>AutoClicker.app</code>), launches it in the monitor (apps in <code>/Applications</code> run in place; apps in <code>~/Applications</code> are copied into the monitor), and opens its Accessibility pane. GhostDesk does not download an autoclicker.</p>
             <h3 style="margin-top: var(--s5)">Audit any time</h3>
             <p><code>ghostdesk automation check</code> reports every display's logical size, pixel size, scale, origin, main flag and refresh rate, then checks Accessibility, Post Events, Input Monitoring and Screen Recording for the helper process.</p>
           </div>
@@ -139,6 +139,12 @@ ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro
 
 # Lower rendering load
 ghostdesk automation start --resolution 1366x768 --macro /path/to/your-macro
+
+# TinyRecorder macro: installs TinyRecorder in the monitor, then plays the macro
+ghostdesk automation start --resolution 1920x1080 --macro /path/to/MyMacro.tinyrec
+
+# Use your local autoclicker app (for example AutoClicker.app) in the monitor, and open its Accessibility pane
+ghostdesk -m 1 autoclicker
 
 # Inspect the current login session (read-only)
 ghostdesk automation check
@@ -228,7 +234,7 @@ ghostdesk -m 1 automation run /path/to/your-macro</pre>
         <details><summary>Is this a virtual machine?</summary><p>No. Each monitor is a separate macOS user session on your Mac with a virtual display attached. That is lighter than a VM, but it is not VM-level isolation. For untrusted code, use UTM or Tart.</p></details>
         <details><summary>Do I need a second Mac?</summary><p>No. Everything runs on the Mac you already have.</p></details>
         <details><summary>Will an agent or macro touch my desktop or cursor?</summary><p>Commands aimed at a monitor run inside that monitor's own session. Your desktop is Monitor 0 and is read-only to GhostDesk. The viewer is a Screen Sharing window on your desktop, and F9 hides it. While the viewer is hidden, the monitor keeps its own cursor and focus.</p></details>
-        <details><summary>Will my existing CLI macro work unchanged?</summary><p>If it runs inside the monitor, it sees a normal macOS desktop. After install, run <code>ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro</code>. It creates or reuses a monitor, sets a 1x, 60 Hz 1920x1080 or 1366x768 display whose main origin is <code>(0, 0)</code>, guides the permission grants, runs a click test, and runs your macro unchanged. No macro edits are needed.</p></details>
+        <details><summary>Will my existing CLI macro work unchanged?</summary><p>If it runs inside the monitor, it sees a normal macOS desktop. After install, run <code>ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro</code>. It creates or reuses a monitor, sets a 1x, 60 Hz 1920x1080 or 1366x768 display whose main origin is <code>(0, 0)</code>, guides the permission grants, runs a click test, and runs your macro unchanged. TinyRecorder macro files (.tinyrec, .trm, .txt, .rec) are detected automatically; GhostDesk installs TinyRecorder inside the monitor and plays the macro unchanged. No macro edits are needed.</p></details>
         <details><summary>How many monitors can I run?</summary><p>There is no fixed limit in GhostDesk. Live memory decides through the RAM gate, and macOS has its own ceiling on simultaneous graphical sessions.</p></details>
         <details><summary>What happens to my Mac password?</summary><p>GhostDesk never stores it. Creating a monitor uses the standard macOS administrator prompt. If you choose to give a monitor your Mac password as its login password, it is passed once over standard input and not saved.</p></details>
         <details><summary>Why is the viewer slow sometimes?</summary><p>Screen Sharing encodes pixels on the CPU, so bigger screens, HiDPI, higher refresh rates and desktop animations cost more. New monitors start at the fastest settings, and a Speed action reapplies them. For automation that needs 60 Hz at 1080p, use the hidden viewer and watch CPU in <code>ghostdesk perf</code>.</p></details>

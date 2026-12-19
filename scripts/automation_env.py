@@ -25,8 +25,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import platform
+import plistlib
 import re
 import shlex
 import shutil
@@ -35,7 +37,7 @@ import sys
 import time
 from pathlib import Path
 
-TOOL_VERSION = "1.1"
+TOOL_VERSION = "1.2"
 DEFAULT_RESOLUTION = (1920, 1080)
 SMALL_RESOLUTION = (1366, 768)
 AUTOMATION_REFRESH = 60
@@ -43,6 +45,23 @@ TOLERANCE_NOTE = "2 px"
 MAC_PASSWORD_MARKER = "__MAC_LOGIN_PASSWORD__"
 DEFAULT_MONITOR_NAME = "Macro box"
 RUN_JOB_NAME = "macro"
+AUTOCLICKER_APP_NAME = "AutoClicker.app"
+AUTOCLICKER_APP_REL = "Contents/MacOS/AutoClicker"
+AUTOCLICKER_MARK_LOOK = "# ghostdesk-autoclicker-look"
+AUTOCLICKER_MARK_INSTALL = "# ghostdesk-autoclicker-install"
+TINYRECORDER_DOWNLOAD_VERSION = "1.9.0"
+TINYRECORDER_DOWNLOAD_URL = (
+    "https://github.com/Aaru1801/TinyTask-macOS/releases/download/"
+    f"v{TINYRECORDER_DOWNLOAD_VERSION}/TinyRecorder-{TINYRECORDER_DOWNLOAD_VERSION}.zip"
+)
+TINYRECORDER_DOWNLOAD_SHA256 = "57f7ab1aa769f46bcddb9ec89303b1b831a17faeb599dcc70d84be98ee9f629d"
+TINYRECORDER_MARK_LOOK = "# ghostdesk-tinyrecorder-look"
+TINYRECORDER_MARK_INSTALL = "# ghostdesk-tinyrecorder-install"
+TINYRECORDER_MARK_DOWNLOAD = "# ghostdesk-tinyrecorder-download"
+TINYRECORDER_MARK_PREFLIGHT = "# ghostdesk-tinyrecorder-preflight"
+TINYRECORDER_MIN_MACOS_MAJOR = 14
+TINYRECORDER_PREFLIGHT_MACRO = '{"events":[],"createdAt":0,"version":1}'
+TINYRECORDER_APP_REL = "Contents/MacOS/TinyRecorder"
 START_POLL_SECONDS = 1.0
 MAX_PROMPT_LOOPS = 12
 HARD_BOOT_FAILURES = (
@@ -1101,22 +1120,51 @@ def hide_viewer(args, monitor: int, emit) -> bool:
     return False
 
 
-def permission_help_text(args, monitor: int) -> str:
+def permission_help_text(args, monitor: int, tinyrecorder_app: str | None = None,
+                         autoclicker_app: str | None = None) -> str:
     perm_helper = installed_helper(args.global_dir, "ghostdesk-permissions")
     gclick = installed_helper(args.global_dir, "gclick")
-    return "\n".join([
+    tr_extra = "TinyRecorder, " if tinyrecorder_app else ""
+    ac_base = ""
+    ac_label = ""
+    if autoclicker_app:
+        ac_base = Path(str(autoclicker_app).rstrip("/")).name
+        ac_label = ac_base[:-4] if ac_base.lower().endswith(".app") else ac_base
+    ac_extra = f"{ac_label or 'AutoClicker'}, " if autoclicker_app else ""
+    lines = [
         f"Enable these in Monitor {monitor}'s own Privacy & Security lists (not on your host):",
-        "  Accessibility      -> ghostdesk-permissions, gclick, and your macro's app or terminal",
-        "  Input Monitoring   -> ghostdesk-permissions, and anything that listens for input",
+        f"  Accessibility      -> ghostdesk-permissions, gclick, {ac_extra}{tr_extra}and your macro's app or terminal",
+        f"  Input Monitoring   -> ghostdesk-permissions, {tr_extra}and anything that listens for input",
         "  Screen Recording   -> ghostdesk-permissions, and anything that captures the screen",
+    ]
+    if tinyrecorder_app:
+        lines += [
+            "TinyRecorder inside this monitor is at:",
+            f"  {tinyrecorder_app}",
+            "Add it to both Accessibility and Input Monitoring, then turn both switches on.",
+        ]
+    if autoclicker_app:
+        ac_name = ac_label or "AutoClicker"
+        ac_note = (
+            "Add it to Accessibility and turn its switch on (Input Monitoring and Screen Recording are not needed for AutoClicker)."
+            if ac_base.lower() == AUTOCLICKER_APP_NAME.lower() else
+            "Add it to Accessibility and turn its switch on. Grant any other permission it asks for inside the monitor."
+        )
+        lines += [
+            f"{ac_name} inside this monitor is at:",
+            f"  {autoclicker_app}",
+            ac_note,
+        ]
+    lines += [
         "Click + in a list, press Cmd+Shift+G, then paste the helper path:",
         f"  {perm_helper}",
         f"  {gclick}",
         "If a grant does not stick, add /bin/zsh in the monitor's lists too (the helper runs under the monitor runner shell).",
-    ])
+    ]
+    return "\n".join(lines)
 
 
-def open_permission_panes(args, monitor: int, viewer_open: bool, emit) -> bool:
+def open_permission_panes(args, monitor: int, viewer_open: bool, emit, pane: str = "all") -> bool:
     data, _error = get_monitor_status_data(args, monitor)
     if data is not None:
         viewer_open = viewer_is_visible(data)
@@ -1124,11 +1172,646 @@ def open_permission_panes(args, monitor: int, viewer_open: bool, emit) -> bool:
         viewer_open = open_viewer(args, monitor, emit)
         if viewer_open:
             time.sleep(0.6)
+    perm_args = ["-m", str(monitor), "permissions"]
+    if pane != "all":
+        perm_args.append(pane)
     try:
-        run_cli(args, "-m", str(monitor), "permissions", timeout=30)
+        run_cli(args, *perm_args, timeout=30)
     except (OSError, subprocess.TimeoutExpired) as exc:
         emit(f"Could not open the permission panes automatically: {exc}")
     return viewer_open
+
+
+def tinyrecorder_macro_kind(path: Path) -> str | None:
+    """Return 'native' for .tinyrec JSON, 'convert' for formats --convert accepts, else None."""
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
+        return None
+    suffix = path.suffix.lower()
+    if suffix == ".tinyrec":
+        return "native"
+    if suffix in (".trm", ".rec"):
+        return "convert"
+    if suffix == ".txt":
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "")
+        return "convert" if first.upper().startswith("TINYRECORDER") else None
+    if suffix == ".json":
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(data, dict):
+            return None
+        events = data.get("events")
+        if not isinstance(events, list) or not isinstance(data.get("version"), int):
+            return None
+        if "createdAt" not in data and not ("name" in data and "modifiedAt" in data):
+            return None
+        if events:
+            first_event = events[0]
+            if not isinstance(first_event, dict) or "kind" not in first_event or "time" not in first_event:
+                return None
+        return "native"
+    return None
+
+
+def tinyrecorder_locate_snippet(monitor: int) -> str:
+    return (
+        'TR="$HOME/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder"; '
+        '[ -x "$TR" ] || TR="/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder"; '
+        f'[ -x "$TR" ] || {{ echo "TinyRecorder is not installed in Monitor {monitor}. '
+        f'Run: ghostdesk -m {monitor} tinyrecorder" >&2; exit 127; }}'
+    )
+
+
+def tinyrecorder_play_command(relative_path: str, kind: str, monitor: int) -> str:
+    quoted = shlex.quote("./" + relative_path)
+    locate = tinyrecorder_locate_snippet(monitor)
+    if kind == "native":
+        return f'{locate}; "$TR" --play {quoted}'
+    return (
+        f'{locate}; SRC={quoted}; TMP="$(mktemp -d)" || exit 1; '
+        '"$TR" --convert "$SRC" "$TMP/macro.tinyrec" >&2 || { RC=$?; rm -rf "$TMP"; exit $RC; }; '
+        '"$TR" --play "$TMP/macro.tinyrec"; RC=$?; rm -rf "$TMP"; exit $RC'
+    )
+
+
+def tinyrecorder_preflight_command(monitor: int) -> str:
+    return (
+        f"{TINYRECORDER_MARK_PREFLIGHT}\n"
+        "set -e\n"
+        f"{tinyrecorder_locate_snippet(monitor)}\n"
+        'TMP="$(mktemp -t tinyrecorder-preflight)"\n'
+        "trap 'rm -f \"$TMP\"' EXIT\n"
+        f"printf '%s' '{TINYRECORDER_PREFLIGHT_MACRO}' > \"$TMP\"\n"
+        '"$TR" --play "$TMP"\n'
+    )
+
+
+def tinyrecorder_failure_hints(result: dict, monitor: int) -> list[str]:
+    if result.get("runner") != "tinyrecorder" or result.get("ok"):
+        return []
+    output = str(result.get("output") or "")
+    hints: list[str] = []
+    if "cannot monitor user input" in output or "Input Monitoring" in output:
+        hints.append(f"Grant Input Monitoring to TinyRecorder inside Monitor {monitor}: "
+                     f"ghostdesk -m {monitor} permissions input")
+        hints.append(f"If the grant does not stick, add /bin/zsh to Input Monitoring in Monitor {monitor} too.")
+    if "failed to play" in output or "conversion failed" in output or "unreadable" in output:
+        hints.append("Check that the file is a valid TinyRecorder .tinyrec, .trm, .txt or .rec macro.")
+    if "not installed" in output or "No such file or directory" in output:
+        hints.append(f"Install TinyRecorder inside Monitor {monitor}: ghostdesk -m {monitor} tinyrecorder")
+    if not hints:
+        hints.append(f"Check Accessibility and Input Monitoring for TinyRecorder in Monitor {monitor}: "
+                     f"ghostdesk -m {monitor} permissions")
+    return hints
+
+
+def tinyrecorder_look_command() -> str:
+    return (
+        f"{TINYRECORDER_MARK_LOOK}\n"
+        'for p in "$HOME/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder" '
+        '"/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder"; do\n'
+        '  if [ -x "$p" ]; then printf "TINYRECORDER_APP=%s\\n" "$p"; exit 0; fi\n'
+        "done\n"
+        "exit 1"
+    )
+
+
+def tinyrecorder_install_tail() -> str:
+    return (
+        'mkdir -p "$HOME/Applications"\n'
+        'rm -rf "$HOME/Applications/TinyRecorder.app"\n'
+        'ditto "$APP" "$HOME/Applications/TinyRecorder.app"\n'
+        'xattr -dr com.apple.quarantine "$HOME/Applications/TinyRecorder.app" 2>/dev/null || true\n'
+        'chmod +x "$HOME/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder"\n'
+        "printf 'TINYRECORDER_APP=%s\\n' \"$HOME/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder\"\n"
+    )
+
+
+def tinyrecorder_install_command() -> str:
+    return (
+        f"{TINYRECORDER_MARK_INSTALL}\n"
+        "set -e\n"
+        'APP="$GHOSTDESK_WORKSPACE/runtime/TinyRecorder.app"\n'
+        '[ -d "$APP" ] || { echo "TinyRecorder.app was not copied into the monitor workspace." >&2; exit 1; }\n'
+        f"{tinyrecorder_install_tail()}"
+    )
+
+
+def tinyrecorder_download_command() -> str:
+    return (
+        f"{TINYRECORDER_MARK_DOWNLOAD}\n"
+        "set -e\n"
+        'TMP="$(mktemp -d)"\n'
+        "trap 'rm -rf \"$TMP\"' EXIT\n"
+        f'curl -fsSL --retry 2 --connect-timeout 15 --max-time 180 -o "$TMP/TinyRecorder.zip" '
+        f'{shlex.quote(TINYRECORDER_DOWNLOAD_URL)}\n'
+        'ACTUAL="$(shasum -a 256 "$TMP/TinyRecorder.zip" | awk \'{print $1}\')"\n'
+        f'[ "$ACTUAL" = "{TINYRECORDER_DOWNLOAD_SHA256}" ] || '
+        '{ echo "TinyRecorder zip checksum mismatch: $ACTUAL" >&2; exit 1; }\n'
+        'mkdir -p "$TMP/unpack"\n'
+        'ditto -x -k "$TMP/TinyRecorder.zip" "$TMP/unpack"\n'
+        'APP="$TMP/unpack/TinyRecorder.app"\n'
+        '[ -d "$APP" ] || APP="$(find "$TMP/unpack" -maxdepth 3 -name TinyRecorder.app -type d | head -n 1)"\n'
+        '[ -n "$APP" ] && [ -d "$APP" ] || { echo "TinyRecorder.app not found in the downloaded release." >&2; exit 1; }\n'
+        f"{tinyrecorder_install_tail()}"
+    )
+
+
+def parse_tinyrecorder_path(text: str) -> str:
+    for line in reversed((text or "").splitlines()):
+        trimmed = line.strip()
+        if trimmed.startswith("TINYRECORDER_APP="):
+            return trimmed.split("=", 1)[1].strip()
+    return ""
+
+
+def tinyrecorder_info(binary_path: str, monitor: int, source: str, installed_now: bool) -> dict:
+    bundle = (binary_path.split("/Contents/MacOS/", 1)[0]
+              if "/Contents/MacOS/" in binary_path else binary_path)
+    return {
+        "monitor": monitor,
+        "binary": binary_path,
+        "app_bundle": bundle,
+        "source": source,
+        "installed_now": bool(installed_now),
+    }
+
+
+def tinyrecorder_app_ok(path: Path) -> bool:
+    try:
+        return path.is_dir() and (path / TINYRECORDER_APP_REL).is_file()
+    except OSError:
+        return False
+
+
+def monitor_macos_version(args, monitor: int) -> str:
+    try:
+        proc = run_cli(args, "-m", str(monitor), "exec", "sw_vers -productVersion", timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if proc.returncode != 0:
+        return ""
+    lines = [line.strip() for line in combined_output(proc).splitlines() if line.strip()]
+    return lines[-1] if lines else ""
+
+
+def check_tinyrecorder_cli(args, monitor: int, app_bundle: str) -> tuple[bool, str, str]:
+    """Run TinyRecorder --play with an empty macro. Returns (ok, output, error)."""
+    try:
+        proc = run_cli(args, "-m", str(monitor), "exec", tinyrecorder_preflight_command(monitor), timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "", f"Could not run TinyRecorder's input check: {exc}"
+    output = combined_output(proc)
+    if proc.returncode == 0:
+        return True, output, ""
+    lowered = output.lower()
+    if "cannot monitor user input" in lowered or "input monitoring" in lowered:
+        return False, output, (
+            f"TinyRecorder cannot monitor user input in Monitor {monitor}. Enable Input Monitoring for "
+            f"{app_bundle} (and /bin/zsh if needed), then try again."
+        )
+    if "not installed" in lowered:
+        return False, output, f"TinyRecorder is not installed in Monitor {monitor}."
+    detail = output.strip() or f"exit code {proc.returncode}"
+    return False, output, f"TinyRecorder's command-line player failed in Monitor {monitor}: {detail}"
+
+
+def find_host_tinyrecorder_app(app_arg: str | None = None) -> tuple[Path | None, str]:
+    if app_arg:
+        path = Path(os.path.expanduser(app_arg))
+        if not tinyrecorder_app_ok(path):
+            return None, (f"TinyRecorder app not found at '{app_arg}' "
+                          f"(expected {TINYRECORDER_APP_REL} inside the .app bundle).")
+        return path, ""
+    for candidate in (Path("/Applications/TinyRecorder.app"), Path.home() / "Applications" / "TinyRecorder.app"):
+        if tinyrecorder_app_ok(candidate):
+            return candidate, ""
+    return None, ""
+
+
+def ensure_tinyrecorder_in_monitor(args, monitor: int, emit) -> tuple[dict | None, str]:
+    """Return TinyRecorder info inside the monitor, installing it when missing."""
+    try:
+        look = run_cli(args, "-m", str(monitor), "exec", tinyrecorder_look_command(), timeout=45)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not check TinyRecorder inside Monitor {monitor}: {exc}"
+    if look.returncode == 0:
+        binary = parse_tinyrecorder_path(combined_output(look))
+        if binary:
+            return tinyrecorder_info(binary, monitor, "monitor", False), ""
+    host_app, host_error = find_host_tinyrecorder_app(getattr(args, "tinyrecorder_app", None))
+    if host_error:
+        return None, host_error
+    if host_app is not None:
+        emit(f"Copying TinyRecorder from {host_app} into Monitor {monitor}...")
+        try:
+            push = run_cli(args, "-m", str(monitor), "push", str(host_app),
+                           "runtime/TinyRecorder.app", timeout=180)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Could not copy TinyRecorder into Monitor {monitor}: {exc}"
+        if push.returncode != 0:
+            return None, f"Could not copy TinyRecorder into Monitor {monitor}: {combined_output(push)}"
+        command = tinyrecorder_install_command()
+        source = f"host copy ({host_app})"
+        timeout = 90.0
+    else:
+        version = monitor_macos_version(args, monitor)
+        try:
+            major = int(version.split(".", 1)[0])
+        except (ValueError, IndexError):
+            major = None
+        if major is not None and major < TINYRECORDER_MIN_MACOS_MAJOR:
+            return None, (
+                f"TinyRecorder {TINYRECORDER_DOWNLOAD_VERSION} needs macOS {TINYRECORDER_MIN_MACOS_MAJOR} or later, "
+                f"but Monitor {monitor} reports macOS {version}. Install an older compatible TinyRecorder.app inside "
+                "the monitor, or copy a local build with --tinyrecorder-app PATH, then grant it Accessibility and "
+                "Input Monitoring there and run the same command again."
+            )
+        emit(f"Installing TinyRecorder {TINYRECORDER_DOWNLOAD_VERSION} inside Monitor {monitor} from GitHub...")
+        command = tinyrecorder_download_command()
+        source = f"official release {TINYRECORDER_DOWNLOAD_VERSION}"
+        timeout = 240.0
+    try:
+        install = run_cli(args, "-m", str(monitor), "exec", command, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not install TinyRecorder in Monitor {monitor}: {exc}"
+    output = combined_output(install)
+    if install.returncode == 0:
+        binary = parse_tinyrecorder_path(output)
+        if binary:
+            return tinyrecorder_info(binary, monitor, source, True), ""
+    detail = output or "the install command failed."
+    return None, (
+        f"Could not install TinyRecorder in Monitor {monitor}: {detail} "
+        "Install TinyRecorder.app in the monitor (for example ~/Applications), grant it Accessibility and "
+        "Input Monitoring there, then run the same command again."
+    )
+
+
+def app_bundle_binary(path: Path, expected_rel: str | None = None) -> str | None:
+    """Return the executable path inside a .app bundle, relative to the bundle."""
+    if expected_rel and (path / expected_rel).is_file():
+        binary = path / expected_rel
+        if os.access(binary, os.X_OK):
+            return expected_rel
+    if not path.is_dir():
+        return None
+    plist_path = path / "Contents" / "Info.plist"
+    if plist_path.is_file():
+        try:
+            with plist_path.open("rb") as handle:
+                data = plistlib.load(handle)
+            executable = data.get("CFBundleExecutable") if isinstance(data, dict) else None
+            if isinstance(executable, str) and executable:
+                rel = f"Contents/MacOS/{executable}"
+                if (path / rel).is_file() and os.access(path / rel, os.X_OK):
+                    return rel
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            pass
+    macos = path / "Contents" / "MacOS"
+    try:
+        for child in sorted(macos.iterdir()):
+            if child.is_file() and os.access(child, os.X_OK):
+                return f"Contents/MacOS/{child.name}"
+    except OSError:
+        pass
+    return None
+
+
+def autoclicker_app_ok(path: Path, expected_rel: str | None = None) -> bool:
+    try:
+        if not path.is_dir() or path.suffix.lower() != ".app":
+            return False
+        return app_bundle_binary(path, expected_rel) is not None
+    except OSError:
+        return False
+
+
+def autoclicker_look_command(bundle_name: str = AUTOCLICKER_APP_NAME,
+                             binary_rel: str = AUTOCLICKER_APP_REL) -> str:
+    q_bundle = shlex.quote(bundle_name)
+    q_bin = shlex.quote(binary_rel)
+    home_app = '"$HOME/Applications/"' + q_bundle
+    system_app = '"/Applications/"' + q_bundle
+    return (
+        f"{AUTOCLICKER_MARK_LOOK}\n"
+        f"for p in {home_app} {system_app}; do\n"
+        '  if [ -x "$p/"' + q_bin + ' ]; then printf "AUTOCLICKER_APP=%s\\n" "$p"; exit 0; fi\n'
+        "done\n"
+        "exit 1"
+    )
+
+
+def autoclicker_install_tail(bundle_name: str = AUTOCLICKER_APP_NAME,
+                             binary_rel: str = AUTOCLICKER_APP_REL) -> str:
+    q_bundle = shlex.quote(bundle_name)
+    q_bin = shlex.quote(binary_rel)
+    dest = '"$HOME/Applications/"' + q_bundle
+    return (
+        'mkdir -p "$HOME/Applications"\n'
+        f"rm -rf {dest}\n"
+        f'ditto "$APP" {dest}\n'
+        f"xattr -dr com.apple.quarantine {dest} 2>/dev/null || true\n"
+        f"chmod +x {dest}/" + q_bin + "\n"
+        f"printf 'AUTOCLICKER_APP=%s\\n' {dest}\n"
+    )
+
+
+def autoclicker_install_command(bundle_name: str = AUTOCLICKER_APP_NAME,
+                                binary_rel: str = AUTOCLICKER_APP_REL) -> str:
+    q_bundle = shlex.quote(bundle_name)
+    return (
+        f"{AUTOCLICKER_MARK_INSTALL}\n"
+        "set -e\n"
+        f'APP="$GHOSTDESK_WORKSPACE/runtime/"{q_bundle}\n'
+        '[ -d "$APP" ] || { echo "AutoClicker app was not copied into the monitor workspace." >&2; exit 1; }\n'
+        f"{autoclicker_install_tail(bundle_name, binary_rel)}"
+    )
+
+
+def parse_autoclicker_path(text: str) -> str:
+    for line in reversed((text or "").splitlines()):
+        trimmed = line.strip()
+        if trimmed.startswith("AUTOCLICKER_APP="):
+            return trimmed.split("=", 1)[1].strip()
+    return ""
+
+
+def autoclicker_info(app_bundle: str, monitor: int, source: str, installed_now: bool,
+                     app_name: str | None = None) -> dict:
+    name = app_name
+    if not name:
+        base = Path(app_bundle.rstrip("/")).name
+        name = base[:-4] if base.lower().endswith(".app") else base
+    return {
+        "monitor": monitor,
+        "app_bundle": app_bundle,
+        "app_name": name or "AutoClicker",
+        "source": source,
+        "installed_now": bool(installed_now),
+    }
+
+
+def autoclicker_is_default_auto_clicker(info: dict | None) -> bool:
+    """True only for the upstream AutoClicker.app bundle verified for its shortcuts and permissions."""
+    bundle = str((info or {}).get("app_bundle") or AUTOCLICKER_APP_NAME)
+    return Path(bundle.rstrip("/")).name.lower() == AUTOCLICKER_APP_NAME.lower()
+
+
+def autoclicker_name_matches(name: str) -> bool:
+    """True when an app bundle name looks like a third-party autoclicker."""
+    stem = name[:-4] if name.lower().endswith(".app") else name
+    compact = "".join(ch for ch in stem.lower() if ch.isalnum())
+    if "autoclick" in compact:
+        return True
+    if "auto" in compact and "click" in compact:
+        return True
+    if "mouse" in compact and "click" in compact:
+        return True
+    return "clicker" in compact and any(
+        word in compact for word in ("fast", "speed", "repeat", "macro", "turbo", "easy", "simple", "quick")
+    )
+
+
+def host_app_dirs() -> list[Path]:
+    """Applications folders on this Mac, system-wide first."""
+    return [Path("/Applications"), Path.home() / "Applications"]
+
+
+def _host_app_bundles(dirs: list[Path]):
+    """Yield valid .app bundles from the folders, folder order then name order."""
+    for directory in dirs:
+        try:
+            children = sorted(directory.iterdir(), key=lambda child: child.name.lower())
+        except OSError:
+            continue
+        for child in children:
+            if child.suffix.lower() == ".app" and autoclicker_app_ok(child):
+                yield child
+
+
+def host_clicker_candidates(app_dirs: list[Path] | None = None, limit: int = 12) -> list[str]:
+    """Names of local apps with 'click' in the name, to help when discovery misses."""
+    dirs = list(app_dirs) if app_dirs is not None else host_app_dirs()
+    names: list[str] = []
+    seen: set[str] = set()
+    for child in _host_app_bundles(dirs):
+        stem = child.name[:-4]
+        if "click" not in stem.lower():
+            continue
+        key = child.name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(stem)
+        if len(names) >= limit:
+            break
+    return names
+
+
+def find_host_app_by_name(name: str, app_dirs: list[Path] | None = None) -> Path | None:
+    """Match an app name the user typed to a bundle in this Mac's Applications folders."""
+    value = name.strip()
+    if not value:
+        return None
+    stem = value[:-4] if value.lower().endswith(".app") else value
+    dirs = list(app_dirs) if app_dirs is not None else host_app_dirs()
+    wanted = f"{stem}.app".lower()
+    bundles = list(_host_app_bundles(dirs))
+    for directory in dirs:
+        exact = directory / f"{stem}.app"
+        if autoclicker_app_ok(exact):
+            return exact
+    for child in bundles:
+        if child.name.lower() == wanted:
+            return child
+    tokens = [token for token in re.split(r"[^a-z0-9]+", stem.lower()) if token]
+    if tokens:
+        for child in bundles:
+            if not autoclicker_name_matches(child.name):
+                continue
+            compact = "".join(ch for ch in child.name[:-4].lower() if ch.isalnum())
+            if all(token in compact for token in tokens):
+                return child
+    return None
+
+
+def autoclicker_permission_help(monitor: int, info: dict) -> list[str]:
+    bundle = str(info.get("app_bundle") or AUTOCLICKER_APP_NAME)
+    name = info.get("app_name") or "AutoClicker"
+    if bundle.startswith("/"):
+        where = [
+            f"  Accessibility -> {bundle}",
+            "Click +, press Cmd+Shift+G, paste that path, then turn the switch on.",
+        ]
+    else:
+        where = [
+            f"  Accessibility -> {name}",
+            "Click +, choose the app, then turn the switch on.",
+        ]
+    if autoclicker_is_default_auto_clicker(info):
+        mode = (f"{name} clicks only the monitor's own cursor and screen. Input Monitoring and Screen Recording "
+                f"are not required for {name}.")
+    else:
+        mode = (f"{name} runs inside the monitor and clicks only the monitor's own cursor and screen. "
+                f"Grant any other permission {name} asks for inside the monitor.")
+    return [
+        f"{name} needs Accessibility in Monitor {monitor}'s own System Settings:",
+        *where,
+        mode,
+    ]
+
+
+def find_host_autoclicker_app(app_arg: str | None = None,
+                              app_dirs: list[Path] | None = None) -> tuple[Path | None, str]:
+    """Find an autoclicker app in this Mac's local Applications folders."""
+    dirs = list(app_dirs) if app_dirs is not None else host_app_dirs()
+    if app_arg and app_arg.strip():
+        value = app_arg.strip()
+        if "/" not in value and not value.startswith("~"):
+            candidate = find_host_app_by_name(value, dirs)
+            if candidate is not None:
+                return candidate, ""
+            return None, (f"AutoClicker app not found: '{value}' is not in /Applications or ~/Applications on this "
+                          "Mac. Put the app in one of those folders, or pass its full path with "
+                          "--autoclicker-app PATH.")
+        path = Path(os.path.expanduser(value))
+        if not autoclicker_app_ok(path):
+            return None, (f"AutoClicker app not found at '{app_arg}' (expected a .app bundle with an executable "
+                          "in Contents/MacOS).")
+        return path, ""
+    for directory in dirs:
+        candidate = directory / AUTOCLICKER_APP_NAME
+        if autoclicker_app_ok(candidate, AUTOCLICKER_APP_REL):
+            return candidate, ""
+    for child in _host_app_bundles(dirs):
+        if autoclicker_name_matches(child.name):
+            return child, ""
+    return None, ""
+
+
+def install_autoclicker_bundle(args, monitor: int, emit, host_app: Path,
+                               reuse_existing: bool = True) -> tuple[dict | None, str]:
+    binary_rel = app_bundle_binary(host_app)
+    if binary_rel is None:
+        return None, f"AutoClicker app at '{host_app}' has no executable in Contents/MacOS."
+    bundle_name = host_app.name
+    if reuse_existing:
+        try:
+            look = run_cli(args, "-m", str(monitor), "exec",
+                           autoclicker_look_command(bundle_name, binary_rel), timeout=45)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return None, f"Could not check {bundle_name} inside Monitor {monitor}: {exc}"
+        if look.returncode == 0:
+            bundle = parse_autoclicker_path(combined_output(look))
+            if bundle:
+                return autoclicker_info(bundle, monitor, "monitor", False), ""
+    emit(f"Copying {bundle_name} from {host_app} into Monitor {monitor}...")
+    try:
+        push = run_cli(args, "-m", str(monitor), "push", str(host_app),
+                       f"runtime/{bundle_name}", timeout=180)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not copy {bundle_name} into Monitor {monitor}: {exc}"
+    if push.returncode != 0:
+        return None, f"Could not copy {bundle_name} into Monitor {monitor}: {combined_output(push) or 'push failed.'}"
+    try:
+        install = run_cli(args, "-m", str(monitor), "exec",
+                          autoclicker_install_command(bundle_name, binary_rel), timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not install {bundle_name} in Monitor {monitor}: {exc}"
+    output = combined_output(install)
+    if install.returncode == 0:
+        bundle = parse_autoclicker_path(output)
+        if bundle:
+            return autoclicker_info(bundle, monitor, f"host copy ({host_app})", True), ""
+    detail = output or "the install command failed."
+    return None, (
+        f"Could not install {bundle_name} in Monitor {monitor}: {detail} Install it in the monitor, grant it "
+        "Accessibility there, then run the same command again."
+    )
+
+
+def ensure_autoclicker_in_monitor(args, monitor: int, emit) -> tuple[dict | None, str]:
+    """Return AutoClicker app info inside the monitor, installing it when missing."""
+    explicit = getattr(args, "autoclicker_app", None)
+    if explicit and str(explicit).strip():
+        host_app, host_error = find_host_autoclicker_app(str(explicit))
+        if host_app is None:
+            return None, host_error
+        return install_autoclicker_bundle(args, monitor, emit, host_app, reuse_existing=False)
+    try:
+        look = run_cli(args, "-m", str(monitor), "exec", autoclicker_look_command(), timeout=45)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"Could not check AutoClicker inside Monitor {monitor}: {exc}"
+    if look.returncode == 0:
+        bundle = parse_autoclicker_path(combined_output(look))
+        if bundle:
+            return autoclicker_info(bundle, monitor, "monitor", False), ""
+    host_app, host_error = find_host_autoclicker_app(None)
+    if host_error:
+        return None, host_error
+    if host_app is not None:
+        return install_autoclicker_bundle(args, monitor, emit, host_app)
+    candidates = host_clicker_candidates()
+    hint = ""
+    if candidates:
+        hint = (f" Local apps with 'click' in the name: {', '.join(candidates)}. "
+                f"Pass one by name, for example: ghostdesk -m {monitor} autoclicker \"{candidates[0]}\".")
+    return None, (
+        f"AutoClicker app not found in this Mac's Applications folders (/Applications or ~/Applications), and "
+        f"AutoClicker.app is not installed in Monitor {monitor}.{hint} Put your autoclicker app in /Applications or "
+        "~/Applications on this Mac, or pass its name or full path: "
+        f"ghostdesk -m {monitor} autoclicker \"<App Name>\" or "
+        f"ghostdesk -m {monitor} autoclicker --autoclicker-app /path/to/App.app."
+    )
+
+
+def confirm_autoclicker_permissions(args, monitor: int, interactive: bool, viewer_open: bool,
+                                    emit, info: dict) -> tuple[bool, bool, bool, dict]:
+    """Guide AutoClicker's Accessibility grant. Returns (ready, skipped, viewer_open, check)."""
+    bundle = str(info.get("app_bundle") or AUTOCLICKER_APP_NAME)
+    app_name = info.get("app_name") or "AutoClicker"
+    check = {
+        "ok": False,
+        "app_bundle": bundle,
+        "accessibility": "not checked automatically",
+        "skipped": False,
+        "message": "",
+    }
+    help_lines = autoclicker_permission_help(monitor, info)
+    if not interactive:
+        emit(f"{app_name} Accessibility is not checked automatically in Monitor {monitor}.")
+        for line in help_lines:
+            emit(line)
+        emit(f"Open its pane in the monitor: ghostdesk -m {monitor} permissions accessibility")
+        check["message"] = "Accessibility confirmation is required in interactive mode."
+        return False, False, viewer_open, check
+    emit(f"{app_name} Accessibility is not checked automatically in Monitor {monitor}.")
+    for line in help_lines:
+        emit(line)
+    viewer_open = open_permission_panes(args, monitor, viewer_open, emit, pane="accessibility")
+    if viewer_open:
+        emit("The monitor's System Settings Accessibility pane is now open in the viewer window.")
+    emit("Press Enter when Accessibility for the app is on, or type s then Enter to skip: ", end="")
+    try:
+        answer = input().strip().lower()
+    except EOFError:
+        answer = "s"
+    emit("")
+    if answer in ("s", "skip"):
+        check.update(ok=False, skipped=True, accessibility="skipped by user", message="Skipped by user.")
+        return False, True, viewer_open, check
+    check.update(ok=True, accessibility="confirmed by user",
+                 message="Accessibility confirmed by user; it is not checked automatically.")
+    return True, False, viewer_open, check
 
 
 def make_workspace_executable(global_dir: str, monitor: int, relative_path: str) -> bool:
@@ -1156,6 +1839,10 @@ def macro_workspace_command(args, monitor: int, macro: str, macro_args: list[str
     name = src.name
     if not name:
         return None, f"Cannot work out a file name for '{macro}'.", 2
+    tr_kind = tinyrecorder_macro_kind(src)
+    if tr_kind and macro_args:
+        return None, ("TinyRecorder command-line playback does not accept extra arguments after the macro file. "
+                      "Remove the arguments after the path."), 2
     dest_sub = f"macro/{name}"
     try:
         proc = run_cli(args, "-m", str(monitor), "push", str(src), dest_sub, timeout=180)
@@ -1190,6 +1877,10 @@ def macro_workspace_command(args, monitor: int, macro: str, macro_args: list[str
         rel = f"{dest_sub}/{entry}"
     else:
         rel = dest_sub
+    if tr_kind:
+        inner = tinyrecorder_play_command(rel, tr_kind, monitor)
+        return {"source": str(src), "workspace_path": rel, "inner_command": inner,
+                "runner": "tinyrecorder", "format": tr_kind}, "", 0
     quoted = shlex.quote("./" + rel)
     if make_workspace_executable(args.global_dir, monitor, rel):
         inner = f"{quoted}{suffix}"
@@ -1200,14 +1891,38 @@ def macro_workspace_command(args, monitor: int, macro: str, macro_args: list[str
 
 
 def run_macro_in_monitor(args, monitor: int, macro: str, macro_args: list[str],
-                         background: bool = False, emit=None) -> tuple[dict | None, str, int]:
+                         background: bool = False, emit=None,
+                         tinyrecorder_info: dict | None = None) -> tuple[dict | None, str, int]:
     if emit is None:
         emit = lambda *_a, **_k: None  # noqa: E731
+    src = Path(os.path.expanduser(macro))
+    tr_kind = tinyrecorder_macro_kind(src)
+    tr_info = None
+    if tr_kind:
+        if macro_args:
+            return None, ("TinyRecorder command-line playback does not accept extra arguments after the macro file. "
+                          "Remove the arguments after the path."), 2
+        if tinyrecorder_info is not None:
+            tr_info = tinyrecorder_info
+        else:
+            tr_info, tr_error = ensure_tinyrecorder_in_monitor(args, monitor, emit)
+            if tr_info is None:
+                return None, tr_error, 2
     prepared, error, code = macro_workspace_command(args, monitor, macro, macro_args, emit)
     if prepared is None:
         return None, error, code
     inner = prepared["inner_command"]
     base = {"source": prepared["source"], "workspace_path": prepared["workspace_path"], "command": inner}
+    if prepared.get("runner"):
+        base["runner"] = prepared["runner"]
+        base["format"] = prepared.get("format")
+    if tr_info:
+        base["tinyrecorder"] = tr_info
+        base["notes"] = [
+            f"Command-line playback uses TinyRecorder inside Monitor {monitor}. It needs Accessibility and "
+            f"Input Monitoring there. If nothing happened on screen, grant both to TinyRecorder "
+            f"(ghostdesk -m {monitor} permissions)."
+        ]
     if background:
         job = RUN_JOB_NAME
         try:
@@ -1233,19 +1948,41 @@ def run_macro_in_monitor(args, monitor: int, macro: str, macro_args: list[str],
     output = combined_output(proc)
     result = {"mode": "foreground", "ok": proc.returncode == 0, "exit_code": proc.returncode, **base,
               "output": output}
+    if not result["ok"]:
+        hints = tinyrecorder_failure_hints(result, monitor)
+        if hints:
+            result["hints"] = hints
     return result, "", 0 if result["ok"] else 1
 
 
 def _start_result(monitor: int, created: bool, width: int, height: int, verified: bool,
                   setup_result: dict, pending_permissions: list[str], permission_skipped: bool,
-                  click_result: dict | None, viewer_hidden: bool, macro_result: dict | None) -> dict:
+                  click_result: dict | None, viewer_hidden: bool, macro_result: dict | None,
+                  tinyrecorder: dict | None = None,
+                  autoclicker: dict | None = None) -> dict:
     display_ok = bool(setup_result and setup_result.get("ok"))
     ok = bool(verified and (macro_result is None or bool(macro_result.get("ok"))))
+    ac_next = f"ghostdesk -m {monitor} autoclicker"
     if verified:
-        next_steps = [
-            f"ghostdesk -m {monitor} automation run /path/to/your-macro",
-            f"ghostdesk -m {monitor} exec \"<command>\"",
-        ]
+        if tinyrecorder and macro_result is None:
+            next_steps = [
+                f"ghostdesk -m {monitor} automation run /path/to/your-macro.tinyrec",
+                f"ghostdesk -m {monitor} tinyrecorder",
+                f"ghostdesk -m {monitor} automation run /path/to/your-macro",
+            ]
+        elif autoclicker and macro_result is None:
+            next_steps = [
+                ac_next,
+                f"ghostdesk -m {monitor} automation run /path/to/your-macro",
+                f"ghostdesk -m {monitor} exec \"<command>\"",
+            ]
+        else:
+            next_steps = [
+                f"ghostdesk -m {monitor} automation run /path/to/your-macro",
+                f"ghostdesk -m {monitor} exec \"<command>\"",
+            ]
+        if autoclicker and ac_next not in next_steps:
+            next_steps.insert(0, ac_next)
     else:
         next_steps = [
             f"ghostdesk -m {monitor} view",
@@ -1272,6 +2009,8 @@ def _start_result(monitor: int, created: bool, width: int, height: int, verified
         },
         "click_test": click_result,
         "viewer_hidden": bool(viewer_hidden),
+        "tinyrecorder": tinyrecorder,
+        "autoclicker": autoclicker,
         "macro": macro_result,
         "next": next_steps,
     }
@@ -1317,13 +2056,20 @@ def cmd_run(args) -> int:
             print(result["output"])
         if result["ok"]:
             emit(f"Macro finished with exit code 0 in Monitor {monitor}.")
+            if result.get("runner") == "tinyrecorder":
+                emit("TinyRecorder ran the macro through its command-line player. If nothing happened, "
+                     "grant Accessibility to TinyRecorder inside the monitor.")
         else:
             emit(f"Macro exited with code {result['exit_code']} in Monitor {monitor}.")
+            for hint in result.get("hints") or []:
+                emit(f"Hint: {hint}")
     return exit_code
 
 
 def confirm_permissions(args, monitor: int, report: dict, interactive: bool,
-                        viewer_open: bool, emit) -> tuple[list[str], bool, bool, dict]:
+                        viewer_open: bool, emit,
+                        tinyrecorder_app: str | None = None,
+                        autoclicker_app: str | None = None) -> tuple[list[str], bool, bool, dict]:
     """Guide permission grants in the monitor. Returns (pending, skipped, viewer_open, report)."""
     pending = pending_permission_names(report)
     if not pending:
@@ -1334,7 +2080,7 @@ def confirm_permissions(args, monitor: int, report: dict, interactive: bool,
         while pending and attempts < MAX_PROMPT_LOOPS:
             attempts += 1
             emit(f"Permissions missing in Monitor {monitor}: " + ", ".join(pending))
-            emit(permission_help_text(args, monitor))
+            emit(permission_help_text(args, monitor, tinyrecorder_app, autoclicker_app))
             viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
             if viewer_open:
                 emit("The monitor's System Settings panes are now open in the viewer window.")
@@ -1358,14 +2104,98 @@ def confirm_permissions(args, monitor: int, report: dict, interactive: bool,
             skipped = True
     else:
         emit(f"Permissions missing in Monitor {monitor}: " + ", ".join(pending))
-        emit(permission_help_text(args, monitor))
+        emit(permission_help_text(args, monitor, tinyrecorder_app, autoclicker_app))
         emit(f"Open the panes in the monitor: ghostdesk -m {monitor} permissions   "
              f"(show the viewer first with: ghostdesk -m {monitor} view)")
     return pending, skipped, viewer_open, report
 
 
+def confirm_tinyrecorder_permissions(args, monitor: int, interactive: bool, viewer_open: bool,
+                                     emit, tinyrecorder: dict) -> tuple[bool, bool, bool, dict]:
+    """Guide and check TinyRecorder's own permissions. Returns (ready, skipped, viewer_open, check)."""
+    app = tinyrecorder.get("app_bundle") or f"/Users/ghostdesk{monitor}/Applications/TinyRecorder.app"
+    check = {
+        "ok": False,
+        "app_bundle": app,
+        "input_monitoring": None,
+        "accessibility": "not checked automatically",
+        "skipped": False,
+        "message": "",
+    }
+
+    def help_text() -> None:
+        emit("TinyRecorder needs its own permissions in the monitor's System Settings:")
+        emit(f"  Accessibility      -> {app} (post mouse clicks and keys)")
+        emit(f"  Input Monitoring   -> {app} (record input and stop playback on real input)")
+        emit("Click +, press Cmd+Shift+G, and paste that path in both lists, then turn both switches on.")
+        emit("If a grant does not stick, add /bin/zsh to both lists in the monitor too.")
+
+    ok, _output, error = check_tinyrecorder_cli(args, monitor, app)
+    if ok:
+        check.update(ok=True, input_monitoring=True,
+                     message="Input Monitoring works for TinyRecorder; Accessibility is not checked automatically.")
+        emit("TinyRecorder input check PASS: its command-line player can monitor input in the monitor.")
+        if not interactive:
+            emit(f"Accessibility is not checked automatically. Confirm {app} is switched on under "
+                 f"Accessibility in Monitor {monitor} before playback.")
+            return True, False, viewer_open, check
+        emit(f"Accessibility is not checked automatically. Confirm {app} is switched on under Accessibility.")
+        viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
+        if viewer_open:
+            emit("The monitor's System Settings panes are now open in the viewer window.")
+        emit("Press Enter when both TinyRecorder switches are on, or type s then Enter to skip: ", end="")
+        try:
+            answer = input().strip().lower()
+        except EOFError:
+            answer = "s"
+        emit("")
+        if answer in ("s", "skip"):
+            check.update(ok=False, skipped=True, message="Skipped by user.")
+            return False, True, viewer_open, check
+        check.update(ok=True, accessibility="confirmed by user",
+                     message="Input Monitoring passed; Accessibility confirmed by user.")
+        return True, False, viewer_open, check
+
+    if not interactive:
+        check.update(ok=False, input_monitoring=False, message=error)
+        emit(f"TinyRecorder permissions are not ready in Monitor {monitor}: {error}")
+        help_text()
+        emit(f"Open the panes in the monitor: ghostdesk -m {monitor} tinyrecorder "
+             f"(or ghostdesk -m {monitor} permissions)")
+        return False, False, viewer_open, check
+
+    attempts = 0
+    while attempts < MAX_PROMPT_LOOPS:
+        attempts += 1
+        emit(f"TinyRecorder permissions are not ready in Monitor {monitor}: {error or 'input check failed.'}")
+        help_text()
+        viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
+        if viewer_open:
+            emit("The monitor's System Settings panes are now open in the viewer window.")
+        emit("Add TinyRecorder to both lists, then press Enter to re-check, or type s then Enter to skip: ", end="")
+        try:
+            answer = input().strip().lower()
+        except EOFError:
+            answer = "s"
+        emit("")
+        if answer in ("s", "skip"):
+            check.update(ok=False, skipped=True, input_monitoring=False, message="Skipped by user.")
+            return False, True, viewer_open, check
+        ok, _output, error = check_tinyrecorder_cli(args, monitor, app)
+        if ok:
+            check.update(ok=True, input_monitoring=True, accessibility="confirmed by user",
+                         message="Input Monitoring passed; Accessibility confirmed by user.")
+            emit("TinyRecorder input check PASS: Input Monitoring is enabled.")
+            emit(f"Confirm {app} is also switched on under Accessibility in Monitor {monitor}.")
+            return True, False, viewer_open, check
+    check.update(ok=False, input_monitoring=False,
+                 message=error or "Timed out waiting for TinyRecorder permissions.")
+    return False, False, viewer_open, check
+
+
 def confirm_click_test(args, monitor: int, interactive: bool, viewer_open: bool,
-                       emit) -> tuple[dict | None, bool]:
+                       emit, tinyrecorder_app: str | None = None,
+                       autoclicker_app: str | None = None) -> tuple[dict | None, bool]:
     attempts = 0
     click_result = None
     while True:
@@ -1382,7 +2212,7 @@ def confirm_click_test(args, monitor: int, interactive: bool, viewer_open: bool,
         emit(f"Click self-test FAILED: {message}")
         if not interactive or attempts >= 6:
             break
-        emit(permission_help_text(args, monitor))
+        emit(permission_help_text(args, monitor, tinyrecorder_app, autoclicker_app))
         viewer_open = open_permission_panes(args, monitor, viewer_open, emit)
         emit("Enable gclick under Accessibility in the monitor if it is missing. "
              "Press Enter to retry, or type s then Enter to skip: ", end="")
@@ -1396,10 +2226,12 @@ def confirm_click_test(args, monitor: int, interactive: bool, viewer_open: bool,
     return click_result, viewer_open
 
 
-def run_start_macro(args, monitor: int, emit) -> tuple[dict, int]:
+def run_start_macro(args, monitor: int, emit,
+                    tinyrecorder_info: dict | None = None) -> tuple[dict, int]:
     emit(f"Copying and running your macro in Monitor {monitor}: {args.macro}")
     macro_result, macro_error, macro_code = run_macro_in_monitor(
-        args, monitor, args.macro, [], bool(getattr(args, "background", False)), emit)
+        args, monitor, args.macro, [], bool(getattr(args, "background", False)), emit,
+        tinyrecorder_info)
     if macro_result is None:
         emit(f"Macro error: {macro_error}")
         return {"ok": False, "error": macro_error}, macro_code or 1
@@ -1408,6 +2240,8 @@ def run_start_macro(args, monitor: int, emit) -> tuple[dict, int]:
             if macro_result.get("output"):
                 emit(macro_result["output"])
             emit(f"Macro exited with code {macro_result['exit_code']} in Monitor {monitor}.")
+            for hint in macro_result.get("hints") or []:
+                emit(f"Hint: {hint}")
             raw_code = int(macro_result.get("exit_code") or 1)
             return macro_result, raw_code if 1 <= raw_code <= 255 else 1
         emit(macro_result.get("output") or "The background macro job did not start.")
@@ -1416,6 +2250,9 @@ def run_start_macro(args, monitor: int, emit) -> tuple[dict, int]:
         if macro_result.get("output"):
             emit(macro_result["output"])
         emit("Macro finished with exit code 0.")
+        if macro_result.get("runner") == "tinyrecorder":
+            emit("TinyRecorder ran the macro through its command-line player. If nothing happened, "
+                 "grant Accessibility to TinyRecorder inside the monitor.")
     else:
         emit(macro_result.get("output") or f"Job '{macro_result['job']}' started.")
         emit(f"Follow its output: ghostdesk -m {monitor} logs --job {macro_result['job']} --recent")
@@ -1424,15 +2261,41 @@ def run_start_macro(args, monitor: int, emit) -> tuple[dict, int]:
 
 
 def emit_start_summary(args, monitor: int, width: int, height: int, verified: bool,
-                       display_ok: bool, pending_permissions: list[str], emit) -> None:
+                       display_ok: bool, pending_permissions: list[str], emit,
+                       tinyrecorder: dict | None = None,
+                       autoclicker: dict | None = None) -> None:
     emit("")
     if verified:
         emit(f"Ready. Monitor {monitor} is set to {width}x{height} at {AUTOMATION_REFRESH} Hz, 1x, "
              f"with the main display at (0, 0).")
-        emit("Permissions are granted and the click self-test passed.")
+        ac_name = (autoclicker or {}).get("app_name") or "AutoClicker"
+        if tinyrecorder and autoclicker:
+            emit("Helper permissions are granted, the click self-test passed, TinyRecorder's input check passed, "
+                 f"and {ac_name}'s Accessibility was confirmed by you.")
+            emit(f"Accessibility for {tinyrecorder.get('app_bundle')} and {ac_name} is not checked automatically; "
+                 f"confirm both are switched on in Monitor {monitor}.")
+        elif tinyrecorder:
+            emit("Helper permissions are granted, the click self-test passed, and TinyRecorder's input check passed.")
+            emit(f"Accessibility for {tinyrecorder.get('app_bundle')} is not checked automatically; "
+                 f"confirm it is switched on in Monitor {monitor}.")
+        elif autoclicker:
+            emit("Helper permissions are granted, the click self-test passed, and "
+                 f"{ac_name}'s Accessibility was confirmed by you.")
+            emit(f"{ac_name}'s Accessibility grant is not checked automatically; if it cannot click, "
+                 f"turn it on in Monitor {monitor}.")
+        else:
+            emit("Permissions are granted and the click self-test passed.")
         if not getattr(args, "macro", None):
-            emit(f"Run a macro from this Mac (copied in and run unchanged): ghostdesk -m {monitor} automation run /path/to/your-macro")
-            emit(f"Run any command inside the monitor:                     ghostdesk -m {monitor} exec \"<command>\"")
+            if autoclicker:
+                emit(f"{ac_name} is ready in Monitor {monitor} at {autoclicker.get('app_bundle')}.")
+                emit(f"Open {ac_name} in the monitor: ghostdesk -m {monitor} autoclicker")
+            if tinyrecorder:
+                emit(f"TinyRecorder is installed in Monitor {monitor} at {tinyrecorder.get('app_bundle')}.")
+                emit(f"Run a TinyRecorder macro unchanged: ghostdesk -m {monitor} automation run /path/to/your-macro.tinyrec")
+                emit(f"Open TinyRecorder in the monitor:  ghostdesk -m {monitor} tinyrecorder")
+            elif not autoclicker:
+                emit(f"Run a macro from this Mac (copied in and run unchanged): ghostdesk -m {monitor} automation run /path/to/your-macro")
+                emit(f"Run any command inside the monitor:                     ghostdesk -m {monitor} exec \"<command>\"")
         return
     if not display_ok:
         emit("Not verified yet: the display setup did not pass. Fix the items above "
@@ -1467,9 +2330,19 @@ def cmd_start(args) -> int:
     setup_result: dict | None = None
     click_result: dict | None = None
     macro_result: dict | None = None
+    tinyrecorder: dict | None = None
+    autoclicker: dict | None = None
+    tr_app: str | None = None
+    ac_app: str | None = None
     macro_exit = 0
     pending_permissions: list[str] = []
     display_ok = False
+    macro_arg = getattr(args, "macro", None)
+    tr_needed = bool(getattr(args, "tinyrecorder", False)
+                     or getattr(args, "tinyrecorder_app", None)
+                     or (macro_arg and tinyrecorder_macro_kind(Path(os.path.expanduser(macro_arg)))))
+    ac_needed = bool(getattr(args, "autoclicker", False)
+                     or getattr(args, "autoclicker_app", None))
 
     emit("== GhostDesk automation start ==")
     host_displays, _source, _host_error = collect_displays(Path(args.global_dir) / "bin")
@@ -1531,15 +2404,67 @@ def cmd_start(args) -> int:
         emit(f"Check the monitor logs: ghostdesk -m {monitor} logs")
     emit("")
 
+    if display_ok and tr_needed:
+        emit(f"Preparing TinyRecorder inside Monitor {monitor}...")
+        tinyrecorder, tr_error = ensure_tinyrecorder_in_monitor(args, monitor, emit)
+        if tinyrecorder is None:
+            return fail(args, tr_error, 2)
+        tr_app = tinyrecorder.get("app_bundle")
+        if tinyrecorder.get("installed_now"):
+            emit(f"TinyRecorder installed from {tinyrecorder.get('source')} in Monitor {monitor}: {tr_app}")
+        else:
+            emit(f"TinyRecorder is ready in Monitor {monitor}: {tr_app}")
+        emit("")
+    if display_ok and ac_needed:
+        emit(f"Preparing AutoClicker inside Monitor {monitor}...")
+        autoclicker, ac_error = ensure_autoclicker_in_monitor(args, monitor, emit)
+        if autoclicker is None:
+            return fail(args, ac_error, 2)
+        ac_app = autoclicker.get("app_bundle")
+        ac_name = autoclicker.get("app_name") or "AutoClicker"
+        autoclicker["check"] = {
+            "ok": False,
+            "app_bundle": ac_app,
+            "accessibility": "not checked automatically",
+            "skipped": False,
+            "message": (
+                "Accessibility was not confirmed during setup; run "
+                f"ghostdesk -m {monitor} autoclicker to open the app and its Accessibility pane."
+            ),
+        }
+        if autoclicker.get("installed_now"):
+            emit(f"{ac_name} installed from {autoclicker.get('source')} in Monitor {monitor}: {ac_app}")
+        else:
+            emit(f"{ac_name} is ready in Monitor {monitor}: {ac_app}")
+        emit("")
     if display_ok:
         pending_permissions, permission_skipped, viewer_open, report = confirm_permissions(
-            args, monitor, report, interactive, viewer_open, emit)
+            args, monitor, report, interactive, viewer_open, emit, tr_app, ac_app)
+    if display_ok and not pending_permissions and tinyrecorder is not None:
+        tr_ready, tr_skipped, viewer_open, tr_check = confirm_tinyrecorder_permissions(
+            args, monitor, interactive, viewer_open, emit, tinyrecorder)
+        tinyrecorder["check"] = tr_check
+        if not tr_ready:
+            pending_permissions.append(
+                "TinyRecorder Input Monitoring" if tr_check.get("input_monitoring") is False
+                else "TinyRecorder permissions")
+            permission_skipped = permission_skipped or tr_skipped
+    if display_ok and not pending_permissions and autoclicker is not None:
+        ac_ready, ac_skipped, viewer_open, ac_check = confirm_autoclicker_permissions(
+            args, monitor, interactive, viewer_open, emit, autoclicker)
+        autoclicker["check"] = ac_check
+        if not ac_ready:
+            ac_label = autoclicker.get("app_name") or "AutoClicker"
+            pending_permissions.append(f"{ac_label} Accessibility")
+            permission_skipped = permission_skipped or ac_skipped
+    if display_ok:
         setup_result["check"] = report
         setup_result["permissions_pending"] = pending_permissions
     if display_ok and not pending_permissions:
         emit(f"Permissions PASS in Monitor {monitor}.")
         emit("")
-        click_result, viewer_open = confirm_click_test(args, monitor, interactive, viewer_open, emit)
+        click_result, viewer_open = confirm_click_test(args, monitor, interactive, viewer_open, emit,
+                                                          tr_app, ac_app)
     elif display_ok:
         emit("")
         emit("Not verified yet. Grant the missing permissions in the monitor's own System Settings, then run "
@@ -1552,18 +2477,234 @@ def cmd_start(args) -> int:
         viewer_hidden = hide_viewer(args, monitor, emit)
 
     if verified and getattr(args, "macro", None):
-        macro_result, macro_exit = run_start_macro(args, monitor, emit)
+        macro_result, macro_exit = run_start_macro(args, monitor, emit, tinyrecorder)
 
     result = _start_result(monitor, created, width, height, verified, setup_result,
-                           pending_permissions, permission_skipped, click_result, viewer_hidden, macro_result)
+                           pending_permissions, permission_skipped, click_result, viewer_hidden,
+                           macro_result, tinyrecorder, autoclicker)
     if args.json:
         print(json.dumps(result, indent=2, sort_keys=True))
         return 0 if result["ok"] else (macro_exit or 1)
 
-    emit_start_summary(args, monitor, width, height, verified, display_ok, pending_permissions, emit)
+    emit_start_summary(args, monitor, width, height, verified, display_ok, pending_permissions, emit,
+                       tinyrecorder, autoclicker)
     if result["ok"]:
         return 0
     return macro_exit or 1
+
+
+def cmd_tinyrecorder(args) -> int:
+    monitor, error = resolve_target_monitor(args)
+    if monitor is None:
+        return fail(args, error, 2)
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if not online:
+        return fail(args, f"Monitor {monitor} is offline. Run 'ghostdesk -m {monitor} boot' first.", 2)
+
+    def emit(text: str = "", end: str = "\n") -> None:
+        if not getattr(args, "json", False):
+            print(text, end=end, flush=True)
+
+    app = (getattr(args, "app", None) or "TinyRecorder").strip() or "TinyRecorder"
+    tr_info = None
+    target = app
+    if app.lower() in ("tinyrecorder", "tinyrecorder.app"):
+        emit(f"Preparing TinyRecorder inside Monitor {monitor}...")
+        tr_info, tr_error = ensure_tinyrecorder_in_monitor(args, monitor, emit)
+        if tr_info is None:
+            return fail(args, tr_error, 2)
+        target = tr_info["app_bundle"]
+    viewer_opened = False
+    if not getattr(args, "no_view", False):
+        data, _status_error = get_monitor_status_data(args, monitor)
+        if not viewer_is_visible(data):
+            viewer_opened = open_viewer(args, monitor, emit)
+            if viewer_opened:
+                time.sleep(0.6)
+    launch_error = ""
+    try:
+        proc = run_cli(args, "-m", str(monitor), "exec", f"open -a {shlex.quote(target)}", timeout=30)
+        if proc.returncode != 0:
+            launch_error = combined_output(proc) or "open failed."
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        launch_error = str(exc)
+    panes: list[str] = []
+    for pane in ("accessibility", "input"):
+        try:
+            proc = run_cli(args, "-m", str(monitor), "permissions", pane, timeout=30)
+            if proc.returncode == 0:
+                panes.append(pane)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        if pane == "accessibility":
+            time.sleep(0.8)
+    result = {
+        "schema_version": 1,
+        "tool": "ghostdesk-automation",
+        "command": "tinyrecorder",
+        "ok": not launch_error,
+        "monitor": monitor,
+        "user": monitor_user(args.global_dir, monitor),
+        "app": app,
+        "launched": target,
+        "installed_now": bool(tr_info and tr_info.get("installed_now")),
+        "tinyrecorder": tr_info,
+        "viewer_opened": viewer_opened,
+        "permission_panes": panes,
+        "open_error": launch_error,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["ok"] else 1
+    if launch_error:
+        emit(f"Could not launch {target} inside Monitor {monitor}: {launch_error}")
+        if tr_info:
+            emit("If TinyRecorder is already open on your host, quit it first "
+                 "(TinyRecorder allows one GUI session at a time).")
+        emit(f"Open the viewer yourself with: ghostdesk -m {monitor} view")
+    else:
+        emit(f"Launched {target} inside Monitor {monitor} ({result['user']}).")
+    if tr_info and tr_info.get("installed_now"):
+        emit(f"Installed TinyRecorder in Monitor {monitor}: {tr_info['app_bundle']} ({tr_info['source']}).")
+    label = "TinyRecorder" if tr_info else app
+    emit(f"In the monitor's System Settings, add {label} to both lists and turn its switches on:")
+    emit("  1. Privacy & Security -> Accessibility (playback / posting mouse clicks)")
+    emit("  2. Privacy & Security -> Input Monitoring (recording and stop on real input)")
+    if tr_info:
+        emit(f"Path to add: {tr_info['app_bundle']}")
+    emit(f"Then quit and reopen {label} inside the monitor.")
+    if tr_info:
+        emit("TinyRecorder allows only one running session at a time: "
+             "quit it on your host first if its window does not appear.")
+        emit(f"CLI playback does not need the GUI: ghostdesk -m {monitor} automation run /path/to/macro.tinyrec")
+    return 0 if result["ok"] else 1
+
+
+def looks_like_local_app_path(value: str) -> bool:
+    expanded = os.path.expanduser(value.strip())
+    return os.path.exists(expanded) or "/" in value or value.startswith("~")
+
+
+def cmd_autoclicker(args) -> int:
+    monitor, error = resolve_target_monitor(args)
+    if monitor is None:
+        return fail(args, error, 2)
+    online, error = get_monitor_status(args, monitor)
+    if online is None:
+        return fail(args, error, 2)
+    if not online:
+        return fail(args, f"Monitor {monitor} is offline. Run 'ghostdesk -m {monitor} boot' first.", 2)
+
+    def emit(text: str = "", end: str = "\n") -> None:
+        if not getattr(args, "json", False):
+            print(text, end=end, flush=True)
+
+    app_arg = (getattr(args, "app", None) or "").strip()
+    app_path_arg = (getattr(args, "autoclicker_app", None) or "").strip()
+    default_name = app_arg.lower() in ("autoclicker", "autoclicker.app")
+    if app_arg and app_path_arg and not default_name:
+        return fail(args, "Give either an app name or --autoclicker-app PATH, not both.", 2)
+    if default_name:
+        app_arg = ""
+    ac_info = None
+    target = app_arg
+    if app_path_arg or (app_arg and looks_like_local_app_path(app_arg)):
+        args.autoclicker_app = app_path_arg or app_arg
+        emit(f"Preparing AutoClicker inside Monitor {monitor}...")
+        ac_info, ac_error = ensure_autoclicker_in_monitor(args, monitor, emit)
+        if ac_info is None:
+            return fail(args, ac_error, 2)
+        target = ac_info["app_bundle"]
+    elif app_arg:
+        host_app = find_host_app_by_name(app_arg)
+        if host_app is not None:
+            emit(f"Found {host_app.name} in this Mac's local Applications: {host_app}")
+            ac_info, ac_error = install_autoclicker_bundle(args, monitor, emit, host_app)
+            if ac_info is None:
+                return fail(args, ac_error, 2)
+            target = ac_info["app_bundle"]
+        else:
+            name = app_arg[:-4] if app_arg.lower().endswith(".app") else app_arg
+            ac_info = autoclicker_info(app_arg, monitor, "installed app", False, app_name=name)
+            target = app_arg
+    else:
+        emit(f"Preparing AutoClicker inside Monitor {monitor}...")
+        ac_info, ac_error = ensure_autoclicker_in_monitor(args, monitor, emit)
+        if ac_info is None:
+            return fail(args, ac_error, 2)
+        target = ac_info["app_bundle"]
+    if ac_info and ac_info.get("installed_now"):
+        emit(f"Installed {ac_info.get('app_name')} in Monitor {monitor}: {ac_info['app_bundle']} ({ac_info['source']}).")
+    elif ac_info and ac_info.get("source") == "monitor":
+        emit(f"Using {ac_info.get('app_name')} already in Monitor {monitor}: {ac_info['app_bundle']}.")
+
+    viewer_opened = False
+    if not getattr(args, "no_view", False):
+        data, _status_error = get_monitor_status_data(args, monitor)
+        if not viewer_is_visible(data):
+            viewer_opened = open_viewer(args, monitor, emit)
+            if viewer_opened:
+                time.sleep(0.6)
+    launch_error = ""
+    try:
+        proc = run_cli(args, "-m", str(monitor), "exec", f"open -a {shlex.quote(target)}", timeout=30)
+        if proc.returncode != 0:
+            launch_error = combined_output(proc) or "open failed."
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        launch_error = str(exc)
+    panes: list[str] = []
+    try:
+        proc = run_cli(args, "-m", str(monitor), "permissions", "accessibility", timeout=30)
+        if proc.returncode == 0:
+            panes.append("accessibility")
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    time.sleep(0.8)
+    app_name = (ac_info or {}).get("app_name") or "AutoClicker"
+    result = {
+        "schema_version": 1,
+        "tool": "ghostdesk-automation",
+        "command": "autoclicker",
+        "ok": not launch_error,
+        "monitor": monitor,
+        "user": monitor_user(args.global_dir, monitor),
+        "app": app_arg or app_name,
+        "launched": target,
+        "installed_now": bool(ac_info and ac_info.get("installed_now")),
+        "autoclicker": ac_info,
+        "viewer_opened": viewer_opened,
+        "permission_panes": panes,
+        "open_error": launch_error,
+    }
+    if getattr(args, "json", False):
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0 if result["ok"] else 1
+    if launch_error:
+        emit(f"Could not launch {target} inside Monitor {monitor}: {launch_error}")
+        if ac_info and ac_info.get("source") == "installed app":
+            emit(f"Put the app ({app_name}) in this Mac's /Applications or ~/Applications folder and rerun, or copy "
+                 f"a local bundle with: ghostdesk -m {monitor} autoclicker --autoclicker-app /path/to/App.app")
+        emit(f"Open the viewer yourself with: ghostdesk -m {monitor} view")
+    else:
+        emit(f"Launched {target} inside Monitor {monitor} ({result['user']}).")
+    if panes:
+        emit("The monitor's System Settings Accessibility pane is now open in the viewer window.")
+    else:
+        emit(f"Open the Accessibility pane in the monitor: ghostdesk -m {monitor} permissions accessibility")
+    if ac_info:
+        for line in autoclicker_permission_help(monitor, ac_info):
+            emit(line)
+    emit(f"After turning Accessibility on, quit and reopen {app_name} inside the monitor if it still cannot click.")
+    if autoclicker_is_default_auto_clicker(ac_info):
+        emit("Then use it in the viewer: set the interval and click options, place the monitor cursor, and start/stop "
+             "with Option+Command+S and Option+Command+X (or the Start/Stop buttons).")
+    else:
+        emit(f"Then use it in the viewer: place the monitor cursor where it should click, and start and stop {app_name} "
+             "with its own buttons or shortcuts.")
+    emit(f"{app_name} clicks only inside Monitor {monitor}; your host cursor stays untouched.")
+    return 0 if result["ok"] else 1
 
 
 def fail(args, message: str, code: int = 2) -> int:
@@ -1607,15 +2748,50 @@ def build_parser() -> argparse.ArgumentParser:
                        help="With --macro, start it as background job 'macro' and return")
     start.add_argument("--no-input", action="store_true",
                        help="Never wait for Enter; report what is still missing and exit")
+    start.add_argument("--tinyrecorder", action="store_true",
+                       help="Install TinyRecorder inside the monitor and include its Accessibility and "
+                            "Input Monitoring grants in the permission guide")
+    start.add_argument("--tinyrecorder-app", metavar="PATH",
+                       help="Local TinyRecorder.app to copy into the monitor (default: find it, else download "
+                            "the official release inside the monitor)")
+    start.add_argument("--autoclicker", action="store_true",
+                       help="Copy an autoclicker app from this Mac's Applications folders into the monitor and "
+                            "include its Accessibility grant in the permission guide")
+    start.add_argument("--autoclicker-app", metavar="PATH",
+                       help="Local AutoClicker .app bundle to copy into the monitor (default: find it in "
+                            "/Applications or ~/Applications on this Mac)")
 
     run = sub.add_parser("run", help="Copy a macro (or run a command) inside the monitor's own session")
     common(run)
     run.add_argument("--background", "-b", action="store_true",
                      help="Run as background job 'macro' and return")
+    run.add_argument("--tinyrecorder-app", metavar="PATH",
+                     help="Local TinyRecorder.app to copy into the monitor when the macro needs it")
     run.add_argument("macro", metavar="PATH|COMMAND",
                      help="Local file or folder to copy in and run, or a command already inside the monitor")
     run.add_argument("macro_args", nargs=argparse.REMAINDER,
                      help="Arguments passed to the macro (put them after the path)")
+
+    tr = sub.add_parser("tinyrecorder",
+                        help="Install (if needed) and launch TinyRecorder inside the default (or -m) "
+                             "monitor, then open its Accessibility and Input Monitoring panes")
+    common(tr)
+    tr.add_argument("app", nargs="?", default="TinyRecorder",
+                    help="App name or path to launch instead of TinyRecorder (optional)")
+    tr.add_argument("--no-view", action="store_true", help="Do not open the monitor viewer")
+
+    ac = sub.add_parser("autoclicker",
+                        help="Find an autoclicker app in this Mac's Applications folders, copy it into the default "
+                             "(or -m) monitor, launch it, and open its Accessibility pane")
+    ac.prog = "ghostdesk [-m <ID>] autoclicker"
+    common(ac)
+    ac.add_argument("app", nargs="?", default=None,
+                    help="App name in this Mac's Applications folders (for example 'AutoClicker for Mac'), or a "
+                         "local .app path to copy into the monitor")
+    ac.add_argument("--autoclicker-app", metavar="PATH",
+                    help="Local AutoClicker .app bundle to copy into the monitor (default: find it in "
+                         "/Applications or ~/Applications on this Mac)")
+    ac.add_argument("--no-view", action="store_true", help="Do not open the monitor viewer")
 
     check = sub.add_parser("check", help="Read-only display topology and permission audit")
     common(check)
@@ -1656,6 +2832,10 @@ def main(argv: list[str] | None = None) -> int:
             return cmd_start(args)
         if args.command == "run":
             return cmd_run(args)
+        if args.command == "tinyrecorder":
+            return cmd_tinyrecorder(args)
+        if args.command == "autoclicker":
+            return cmd_autoclicker(args)
     except KeyboardInterrupt:
         print("", file=sys.stderr)
         return 130

@@ -14,6 +14,18 @@ After `bash install.sh` on the Mac:
 ghostdesk automation start --resolution 1920x1080
 # lower rendering load:
 ghostdesk automation start --resolution 1366x768
+
+# TinyRecorder macro: installs TinyRecorder in the monitor when needed and runs it unchanged
+ghostdesk automation start --resolution 1920x1080 --macro /path/to/MyMacro.tinyrec
+
+# Prepare TinyRecorder first, then run macros later
+ghostdesk automation start --resolution 1920x1080 --tinyrecorder
+ghostdesk -m 1 automation run /path/to/MyMacro.tinyrec
+
+# Copy your local autoclicker app (for example AutoClicker.app) into the monitor and open its Accessibility pane
+ghostdesk -m 1 autoclicker
+# Or include it in the guided setup
+ghostdesk automation start --resolution 1920x1080 --autoclicker
 ```
 
 Then copy your macro into the monitor and run it unchanged, or do both in one step:
@@ -34,9 +46,11 @@ What `automation start` does:
 3. If the monitor has no saved login password, sets a random one with `monitor password <ID> --reset --random`.
 4. Boots the monitor, opens the viewer, prints the exact user name and password, and waits for sign-in (up to `--wait` seconds, default 300). Sign in once as `ghostdesk<ID>`; choose **Log In**, not **Share Display**.
 5. Applies and verifies the display: 1x, 60 Hz, non-HDR, 1920x1080 or 1366x768, main display at `(0, 0)`.
-6. If permissions are missing, opens the monitor's own Privacy & Security panes in the viewer and waits for you to enable the helpers. Press Enter to re-check, or type `s` to skip for now.
-7. Runs the click self-test inside the monitor. If it fails, it reopens the panes and lets you retry.
-8. On success, hides the viewer so the monitor runs headless. With `--macro`, copies the macro into the monitor workspace and runs it unchanged.
+6. When `--tinyrecorder` is set or `--macro` is a TinyRecorder file, reuses TinyRecorder inside the monitor or installs TinyRecorder 1.9.0 there when missing (host copy, or the official GitHub release after a SHA-256 check). Automatic download requires macOS 14 or later in the monitor; on older macOS it stops with an explanation. When `--autoclicker` or `--autoclicker-app PATH` is set, copies an autoclicker app from this Mac's `/Applications` or `~/Applications` folder (or the given bundle) into the monitor, or reuses the copy already in the monitor, then guides its Accessibility grant. GhostDesk does not download an autoclicker.
+7. If helper permissions are missing, opens the monitor's own Privacy & Security panes in the viewer and waits for you to enable the helpers. Press Enter to re-check, or type `s` to skip for now.
+8. When TinyRecorder is involved, always shows TinyRecorder's own permission guide with the monitor's app path and opens its panes, even when helper permissions already pass. It runs an empty-macro `TinyRecorder --play` check to verify Input Monitoring. Accessibility is not checked automatically; confirm the TinyRecorder switch in the monitor. Press Enter to re-check, or type `s` to skip. When Auto Clicker is involved, it always shows Auto Clicker's Accessibility guide with the monitor's app path and opens the Accessibility pane; Accessibility is not checked automatically. Press Enter to confirm or type `s` to skip. With `--no-input`, the result is in `autoclicker.check` (not ok until confirmed) and the run stops before the click test while the grant is unconfirmed or helper permissions are pending.
+9. Runs the click self-test inside the monitor. If it fails, it reopens the panes and lets you retry.
+10. On success, hides the viewer so the monitor runs headless. With `--macro`, copies the macro into the monitor workspace and runs it unchanged. After setup, `ghostdesk -m 1 autoclicker` launches your autoclicker app inside the monitor and opens its Accessibility pane.
 
 Re-run the same command at any time; it resumes at the first step that is not done. `--no-input` never waits for Enter, prints what is still missing, and exits `1`. `--json` sends progress to stderr and the report to stdout. `automation start` never resizes, repositions or hides your physical display or host session.
 
@@ -160,6 +174,7 @@ Grant the helpers your macro relies on in the monitor session:
 - `/Users/Shared/ghostdesk/bin/ghostdesk-clickprobe` under Accessibility if you use its `--self-test` mode
 - `/Users/Shared/ghostdesk/bin/ghostdesk-permissions` under all three lists for the helper's own check
 - Your macro's app/runner under the lists it needs
+- TinyRecorder (`/Users/ghostdesk1/Applications/TinyRecorder.app`) under Accessibility and Input Monitoring when you run TinyRecorder macros (see the TinyRecorder section below)
 
 Click **+**, then press **Cmd+Shift+G** and paste the exact path. If a helper is already listed, toggle it off and on after a rebuild. Then rerun `ghostdesk -m 1 automation check`. TCC databases can cache old signatures, so a logout/login or `tccutil reset Accessibility` (which resets that permission for all apps) may be needed after compiling a new binary.
 
@@ -185,7 +200,92 @@ ghostdesk -m 1 automation test --target 100,100 --json
 
 The probe stops itself after 10 seconds by default. It does not need a target app, does not touch Monitor 0, and draws only in the monitor's session.
 
+## TinyRecorder macros
+
+GhostDesk treats TinyRecorder macro files as first-class macros. No macro edits are needed.
+
+```bash
+# Prepare a monitor for TinyRecorder (installs it in the monitor, includes its permission guide)
+ghostdesk automation start --resolution 1920x1080 --tinyrecorder
+
+# Run a TinyRecorder macro unchanged in the monitor
+ghostdesk -m 1 automation run /path/to/MyMacro.tinyrec
+ghostdesk -m 1 automation run /path/to/MyMacro.trm
+ghostdesk automation start --resolution 1920x1080 --macro /path/to/MyMacro.tinyrec
+
+# Install or launch TinyRecorder's GUI inside the monitor and open its permission panes
+ghostdesk -m 1 tinyrecorder
+```
+
+How GhostDesk runs a TinyRecorder macro:
+
+- It detects `.tinyrec` files (native JSON), `.trm` and `.rec` files, and `.txt` files whose first non-empty line starts with `TINYRECORDER`.
+- It runs `TinyRecorder --play <macro>` inside the monitor's Aqua session through TinyRecorder's own command-line player, which does not open the GUI and does not touch the TinyRecorder library.
+- For `.trm`, `.txt` and `.rec`, it converts the macro to `.tinyrec` inside the monitor with `TinyRecorder --convert` first, then plays the converted copy. The original file is not changed.
+- Extra arguments after the macro path are rejected because `--play` accepts only the macro file.
+- If TinyRecorder is missing in the monitor, GhostDesk first checks where it is. It reuses `/Applications/TinyRecorder.app` when the monitor can see it. Otherwise it copies a local `TinyRecorder.app` from `--tinyrecorder-app PATH` or your `~/Applications`. If none exists, it downloads the official 1.9.0 release zip from `Aaru1801/TinyTask-macOS`, verifies the published SHA-256 checksum, and unpacks it into the monitor's `~/Applications` with `ditto`. Automatic download requires macOS 14 or later in the monitor; GhostDesk checks `sw_vers -productVersion` first and stops with an explanation on older macOS. To use another build, pass `--tinyrecorder-app /path/to/TinyRecorder.app` or install it manually in the monitor.
+
+Permissions for TinyRecorder inside the monitor:
+
+- Open the monitor's panes with `ghostdesk -m 1 permissions` (or `ghostdesk -m 1 tinyrecorder`).
+- `automation start --tinyrecorder` and `automation start --macro <TinyRecorder file>` always show this guide with the monitor's TinyRecorder path, even when helper permissions already pass. They run an empty-macro `TinyRecorder --play` check to verify Input Monitoring. Accessibility is not checked automatically; confirm the switch in the monitor. With `--no-input`, the check result is in `tinyrecorder.check`, and the run stops if Input Monitoring is missing.
+- Add the TinyRecorder app shown by the command (usually `/Users/ghostdesk1/Applications/TinyRecorder.app`, or `/Applications/TinyRecorder.app` if installed for all users) to **Accessibility** and **Input Monitoring**, and turn both switches on.
+- `--play` needs **Input Monitoring** to stop on real input. Without it, TinyRecorder prints `cannot monitor user input` and exits with code 1. GhostDesk prints hints when this happens.
+- `--play` needs **Accessibility** to post mouse and keyboard events. Without it, playback may finish with no visible effect.
+- macOS applies these grants to the responsible app or binary. If a grant does not stick for command-line playback, add `/bin/zsh` to the same list in the monitor too, then rerun.
+
+Notes:
+
+- Macros replay recorded screen coordinates. Record or use a macro at the same display size you configure with `automation setup` (1920x1080 or 1366x768).
+- TinyRecorder allows only one running GUI session at a time across macOS users. Quit TinyRecorder on your host before `ghostdesk -m 1 tinyrecorder` opens the GUI inside the monitor. Command-line playback with `automation run` is exempt from that guard and does not conflict with the host app.
+- A macro with continuous loops (`loops: 0`) runs one pass in TinyRecorder's command-line player, because upstream clamps continuous playback to one loop in CLI mode. Change the macro's loop count in TinyRecorder before exporting if you need repeated passes.
+- A `.command` script exported by TinyRecorder is a shell script. `automation run` copies and runs it unchanged as a script; it expects TinyRecorder at the absolute path recorded at export time, usually `/Applications/TinyRecorder.app`.
+- `automation start` verifies helper permissions with its own checks and click self-test. For TinyRecorder it also checks Input Monitoring with an empty-macro `--play`, but it does not read TinyRecorder's Accessibility grant. Confirm that switch in the monitor, and check the hints if a TinyRecorder run fails.
+
+## AutoClicker app inside the monitor
+
+GhostDesk can copy a real third-party autoclicker app from your Mac's local Applications folders into the monitor's own Aqua session, then launch it there. The app itself does the clicking; it never moves or clicks your host cursor. GhostDesk does not download an autoclicker.
+
+```bash
+# Use your local autoclicker app in the monitor, open the viewer and Accessibility pane
+ghostdesk -m 1 autoclicker
+
+# Prepare your local autoclicker during guided setup (copies it and includes its permission guide)
+ghostdesk automation start --resolution 1920x1080 --autoclicker
+
+# Match a local app by name (for example when several autoclickers are installed)
+ghostdesk -m 1 autoclicker "Auto Clicker for Mac"
+
+# Copy a specific local .app bundle into the monitor and launch it
+ghostdesk -m 1 autoclicker --autoclicker-app /path/to/AutoClicker.app
+```
+
+What `ghostdesk -m 1 autoclicker` does:
+
+- Reuses the autoclicker app already in the monitor (`~/Applications/<App>.app` or `/Applications/<App>.app`). `AutoClicker.app` is checked first.
+- Otherwise finds an autoclicker app in this Mac's local Applications folders: `/Applications` first, then `~/Applications`. It prefers `AutoClicker.app`, then the first bundle whose name looks like an autoclicker (for example `Auto Clicker for Mac.app`, `Auto Clicker.app` or `Fast AutoClicker.app`).
+- If the app is in `/Applications`, the monitor shares it and runs it in place. An app from your `~/Applications` is copied into the monitor workspace, installed at `/Users/ghostdesk<ID>/Applications/<App>.app` with `ditto`, has its quarantine attribute removed, and has its executable made runnable. An explicit `--autoclicker-app PATH` copies that bundle and replaces a same-named app in the monitor, even when one already exists.
+- If no local app is found, stops with an explanation and the exact commands to try. It does not download anything.
+- Opens the monitor viewer, launches the app inside the monitor with `open -a`, and opens the monitor's Accessibility pane. It reports launch errors and how to retry.
+
+Permissions for the autoclicker app inside the monitor:
+
+- The app needs **Accessibility** in the monitor's own System Settings. The Auto Clicker app (`AutoClicker.app`) needs Accessibility only; Input Monitoring and Screen Recording are not required for it. Grant any other permission a different app asks for inside the monitor.
+- In the monitor's System Settings, add the app path shown by the command (for example `/Users/ghostdesk1/Applications/AutoClicker.app`, or `/Applications/AutoClicker.app` if the app is installed for all users) under **Privacy & Security -> Accessibility** and turn its switch on. The app may also show its own Accessibility prompt on first launch.
+- Accessibility is not checked automatically. `ghostdesk automation start --autoclicker` always shows this guide even when helper permissions already pass. Interactively, press Enter to confirm or type `s` to skip; with `--no-input`, the result is in `autoclicker.check` (not ok until confirmed) and the run stops before the click test while the grant is unconfirmed or helper permissions are pending.
+- After turning the switch on, quit and reopen the app inside the monitor. If the switch does not stick, remove and re-add the app, then run `ghostdesk -m 1 autoclicker` again.
+- On macOS 15, if macOS still warns about an unverified app, use **Open Anyway** in the monitor's Privacy & Security settings.
+
+Using the app:
+
+- Keep the viewer visible (`ghostdesk -m 1 view`), or use it from the monitor's own session. Place the monitor cursor where the app should click, then set the interval, number of presses, repeat count and mouse button in the app's window.
+- Start and stop with the app's own buttons or shortcuts. The Auto Clicker app (`AutoClicker.app`) uses **Option+Command+S** to start and **Option+Command+X** to stop. Shortcuts only work while the monitor session has focus and the app has Accessibility.
+- The app clicks at the monitor's current cursor. GhostDesk's `click` command can also click inside the monitor, but the autoclicker app itself is controlled through its own window or shortcuts.
+- To match a local app by name, run `ghostdesk -m 1 autoclicker "<App Name>"`. To copy a specific bundle, use `--autoclicker-app PATH`. An app installed only inside the monitor can be launched by name.
+
 ## Running your macro unchanged
+
+TinyRecorder macro files are detected automatically as described above. Other files, folders and commands run unchanged:
 
 ```bash
 ghostdesk -m 1 automation run /path/to/your-macro
@@ -197,6 +297,8 @@ ghostdesk -m 1 automation run --background /path/to/your-macro
 
 Typical failures:
 
+- `TinyRecorder: cannot monitor user input` appears: grant Input Monitoring to TinyRecorder inside the monitor (and `/bin/zsh` if needed), then rerun. See the TinyRecorder section above.
+- `TinyRecorder is not installed in Monitor ...` appears: run `ghostdesk -m 1 tinyrecorder` to install it there, then rerun.
 - `Post Event permission is not granted inside this GhostDesk monitor` appears in the message: open `ghostdesk -m 1 permissions`, add `gclick` under Accessibility in the monitor's session, and retry.
 - The click lands away from its target: run `ghostdesk -m 1 automation check`. Verify `main=yes`, origin `(0, 0)`, scale `1x`, and the expected pixels.
 - The screen cursor is visible in the monitor while testing: that is expected; the probe warps the cursor in the monitor's own session. It does not move your host cursor.

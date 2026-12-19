@@ -15,7 +15,7 @@ NON_INTERACTIVE=0
 NO_CREATE=0
 HOME_MODE_BEFORE="$(stat -f '%Lp' "$HOME" 2>/dev/null || echo 700)"
 GD_VERSION="$(tr -d '[:space:]' < "$REPO_DIR/VERSION" 2>/dev/null || true)"
-GD_VERSION="${GD_VERSION:-4.2.0}"
+GD_VERSION="${GD_VERSION:-4.4.0}"
 
 # Safe key=value reader. Never sources or evaluates the file.
 env_get() {
@@ -369,9 +369,9 @@ build_sessions_app() {
   <key>CFBundleIdentifier</key>
   <string>com.ghostdesk.sessions</string>
   <key>CFBundleVersion</key>
-  <string>4.2.0</string>
+  <string>4.4.0</string>
   <key>CFBundleShortVersionString</key>
-  <string>4.2.0</string>
+  <string>4.4.0</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleExecutable</key>
@@ -505,6 +505,12 @@ echo "Existing CLI macro? One guided command creates/reuses a monitor, sets a 1x
 echo "guides permissions, proves clicks land, hides the viewer, and runs your macro unchanged:"
 echo "  ghostdesk automation start --resolution 1920x1080 --macro /path/to/your-macro"
 echo "  (use --resolution 1366x768 for lower rendering load; see docs/MAC_AUTOMATION.md)"
+echo "TinyRecorder macro? Pass the .tinyrec file or --tinyrecorder; GhostDesk installs TinyRecorder in the monitor:"
+echo "  ghostdesk automation start --resolution 1920x1080 --macro /path/to/MyMacro.tinyrec"
+echo "  ghostdesk automation start --resolution 1920x1080 --tinyrecorder"
+echo "Repeated clicks? Use your local autoclicker app (for example AutoClicker.app) in the monitor:"
+echo "  ghostdesk -m 1 autoclicker"
+echo "  (or include it in guided setup: ghostdesk automation start --resolution 1920x1080 --autoclicker)"
 echo ""
 echo "Next steps:"
 echo "  0. ghostdesk -m <ID> speed    Apply the fastest monitor settings now (1280x720 @ 30 Hz or smaller,\n                                  no HiDPI, reduced visual effects, static wallpaper)"
@@ -518,6 +524,7 @@ echo "  4. ghostdesk -m 1 hide        Go invisible after sign-in"
 echo "     F9 hides/shows the GhostDesk viewer and locks your cursor to it while visible."
 echo "     The F9 helper selects View > Adaptive Quality in Screen Sharing automatically once it is active (check with ghostdesk doctor)."
 echo "     The first time you open the viewer, macOS asks for Accessibility for ghostdesk-hotkey; turn it on in System Settings -> Privacy & Security -> Accessibility."
-echo "     For TinyRecorder inside a monitor: ghostdesk -m 1 tinyrecorder (opens Accessibility + Input Monitoring in the monitor)."
+echo "     For TinyRecorder inside a monitor: ghostdesk -m 1 tinyrecorder (installs TinyRecorder there if needed, opens Accessibility + Input Monitoring)."
+echo "     For an autoclicker inside a monitor: ghostdesk -m 1 autoclicker (finds a local autoclicker app in /Applications or ~/Applications and launches it in the monitor; /Applications apps run in place, ~/Applications apps are copied in; opens Accessibility; you can also pass an app name such as \"Auto Clicker for Mac\" or --autoclicker-app PATH)."
 echo "  5. ghostdesk monitor create --profile light --name \"Scratch\"   (defaults to 1280x720 @ 30 Hz)"
 echo "     IDs auto-increment (1, 2, 3, ... N) with no software cap; the RAM gate keeps your Mac safe."

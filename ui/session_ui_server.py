@@ -42,7 +42,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, urlparse
 
 APP_NAME = "ghostdesk-ui"
-VERSION = "4.2.0"
+VERSION = "4.4.0"
 DEFAULT_GLOBAL_DIR = "/Users/Shared/ghostdesk"
 DEFAULT_PORT = 4780
 REFRESH_INTERVAL = 2.0

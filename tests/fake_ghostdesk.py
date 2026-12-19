@@ -44,6 +44,19 @@ DEFAULT_STATE = {
     "job_start_fail": False,
     "create_fail": False,
     "password_reset_fail": False,
+    "tinyrecorder_installed": False,
+    "tinyrecorder_download_fail": False,
+    "tinyrecorder_install_fail": False,
+    "tinyrecorder_app_path": "",
+    "tinyrecorder_input_monitoring": True,
+    "autoclicker_installed": False,
+    "autoclicker_install_fail": False,
+    "autoclicker_app_path": "",
+    "autoclicker_install_path": "",
+    "monitor_macos_version": "15.0",
+    "open_app_fail": False,
+    "open_app_fail_message": "",
+    "opened_app": "",
 }
 
 
@@ -208,6 +221,12 @@ def main() -> int:
         print(f"Updated monitor {mon} display: ACTIVE {res}@{refresh}Hz 1x")
         return 0
 
+    if cmd == "open-app":
+        state["opened_app"] = " ".join(rest)
+        save()
+        print(f"Opened '{rest[0] if rest else ''}' on separate monitor {mon}.")
+        return 0
+
     if cmd == "permissions":
         if state.get("grant_on_permissions_cmd"):
             state["permissions"] = {k: True for k in state["permissions"]}
@@ -242,6 +261,71 @@ def main() -> int:
 
     if cmd == "exec":
         inner = " ".join(rest)
+        if inner.strip() == "sw_vers -productVersion":
+            print(state.get("monitor_macos_version", "15.0"))
+            return 0
+        if "ghostdesk-tinyrecorder-preflight" in inner:
+            if not state.get("tinyrecorder_input_monitoring", True):
+                print("TinyRecorder: cannot monitor user input. "
+                      "Enable Input Monitoring in System Settings before playing.", file=sys.stderr)
+                return 1
+            return 0
+        if inner.startswith("open -a "):
+            if state.get("open_app_fail"):
+                print(state.get("open_app_fail_message")
+                      or "Unable to find application named 'TinyRecorder'.", file=sys.stderr)
+                return 1
+            parts = shlex.split(inner)
+            state["opened_app"] = parts[2] if len(parts) > 2 else ""
+            save()
+            return 0
+        if "ghostdesk-autoclicker-look" in inner:
+            if state.get("autoclicker_installed"):
+                path = (state.get("autoclicker_app_path")
+                        or f"/Users/ghostdesk{mon}/Applications/AutoClicker.app")
+                print(f"AUTOCLICKER_APP={path}")
+                return 0
+            print("AutoClicker is not installed in this monitor.", file=sys.stderr)
+            return 1
+        if "ghostdesk-autoclicker-install" in inner:
+            if state.get("autoclicker_install_fail"):
+                print("ditto: could not copy AutoClicker.app")
+                return 1
+            state["autoclicker_installed"] = True
+            state["autoclicker_app_path"] = (
+                state.get("autoclicker_install_path")
+                or f"/Users/ghostdesk{mon}/Applications/AutoClicker.app")
+            save()
+            print(f"AUTOCLICKER_APP={state['autoclicker_app_path']}")
+            return 0
+        if "ghostdesk-tinyrecorder-look" in inner:
+            if state.get("tinyrecorder_installed"):
+                path = (state.get("tinyrecorder_app_path")
+                        or f"/Users/ghostdesk{mon}/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder")
+                print(f"TINYRECORDER_APP={path}")
+                return 0
+            print("TinyRecorder is not installed in this monitor.", file=sys.stderr)
+            return 1
+        if "ghostdesk-tinyrecorder-install" in inner:
+            if state.get("tinyrecorder_install_fail"):
+                print("ditto: could not copy TinyRecorder.app")
+                return 1
+            state["tinyrecorder_installed"] = True
+            state["tinyrecorder_app_path"] = (
+                f"/Users/ghostdesk{mon}/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder")
+            save()
+            print(f"TINYRECORDER_APP={state['tinyrecorder_app_path']}")
+            return 0
+        if "ghostdesk-tinyrecorder-download" in inner:
+            if state.get("tinyrecorder_download_fail"):
+                print("curl: (6) Could not resolve host: github.com", file=sys.stderr)
+                return 1
+            state["tinyrecorder_installed"] = True
+            state["tinyrecorder_app_path"] = (
+                f"/Users/ghostdesk{mon}/Applications/TinyRecorder.app/Contents/MacOS/TinyRecorder")
+            save()
+            print(f"TINYRECORDER_APP={state['tinyrecorder_app_path']}")
+            return 0
         if "ghostdesk-automation" in inner and "--inside" in inner:
             checks = []
             for name in ("Configured resolution", "1x pixel scaling (no HiDPI)", "Refresh rate",
